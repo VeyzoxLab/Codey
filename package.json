@@ -1,0 +1,41 @@
+{
+  "name": "codey-desktop",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "node scripts/run.mjs community dev",
+    "desktop": "node scripts/run.mjs community desktop",
+    "release:official": "node scripts/run.mjs official release",
+    "release": "node scripts/run.mjs community release",
+    "installer": "npm run release && powershell.exe -NoProfile -File scripts/package.ps1 -Variant community",
+    "installer:official": "npm run release:official && powershell.exe -NoProfile -File scripts/package.ps1 -Variant official",
+    "test": "npm run release && cargo test --release --locked && node --test tests/variants.mjs blood/test.mjs tests/e2e.mjs tests/changes.mjs tests/cloud.mjs",
+    "test:msix": "powershell.exe -NoProfile -File tests/msix.ps1 -Variant community",
+    "test:ui": "node tests/ui.mjs && node tests/board.mjs && node tests/projects.mjs && node tests/harness.mjs && node tests/regression.mjs && node tests/logo.mjs && node tests/mascot.mjs && node tests/harness_v2.mjs",
+    "graph": "graphify update . --no-cluster && graphify cluster-only . --no-label",
+    "icon": "node scripts/icon.mjs",
+    "format": "prettier --write ui scripts tests && cargo fmt",
+    "dev:official": "node scripts/run.mjs official dev",
+    "desktop:official": "node scripts/run.mjs official desktop",
+    "check:community": "node scripts/run.mjs community check",
+    "check:official": "node scripts/run.mjs official check"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.2.5",
+    "lucide-react": "^0.545.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "playwright-core": "^1.56.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.0"
+  }
+}

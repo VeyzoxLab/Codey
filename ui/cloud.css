@@ -1,0 +1,109 @@
+.cloud-signed-out {
+  flex-wrap: wrap;
+}
+.cloud-signed-out .actions {
+  margin-left: auto;
+}
+.cloud-social {
+  padding-inline: 10px;
+}
+.cloud-auth .seg-control button {
+  flex: 1;
+}
+.cloud-submit,
+.cloud-mail,
+.cloud-copy,
+.cloud-wait {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.cloud-submit .primary {
+  flex: 1;
+  justify-content: center;
+  min-height: 39px;
+}
+.cloud-auth fieldset .link {
+  font-size: 12px;
+}
+.cloud-auth .cloud-wait {
+  gap: 18px;
+  text-align: center;
+  padding-block: 24px;
+  flex-direction: column;
+}
+.cloud-orbit {
+  position: relative;
+  width: 56px;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+.cloud-orbit:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid #b79cfa33;
+  border-top-color: var(--purple);
+  border-radius: 50%;
+}
+.cloud-card .cloud-sync-meta.offline {
+  color: var(--muted);
+}
+.cloud-sync-meta.offline i {
+  background: currentColor;
+}
+.cloud-card .connection-note {
+  margin-top: 12px;
+}
+.cloud-card .cloud-copy {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.cloud-copy[aria-expanded='true'] svg:last-child {
+  transform: rotate(180deg);
+}
+.cloud-card .cloud-confirm {
+  overflow-wrap: anywhere;
+  margin-top: 12px;
+  border-radius: 12px;
+  padding: 2px 15px 15px;
+  background: #9587c413;
+}
+.cloud-confirm small {
+  display: block;
+  margin: 2px 0 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cloud-auth form,
+  .cloud-auth .cloud-wait,
+  .cloud-confirm {
+    animation: cloud-enter 180ms ease-out;
+  }
+  .cloud-copy svg:last-child {
+    transition: transform 160ms ease;
+  }
+  .cloud-orbit:after {
+    animation: cloud-orbit 1.15s linear infinite;
+  }
+  .cloud-sync-meta i.syncing {
+    animation: cloud-pulse 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes cloud-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes cloud-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes cloud-pulse {
+  to {
+    transform: scale(1.3);
+    opacity: 0.54;
+  }
+}

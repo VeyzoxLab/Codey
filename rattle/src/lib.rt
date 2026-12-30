@@ -1,0 +1,68 @@
+// Codey authorization decisions. This is also the source for the Windows and
+// Linux runtimes. Keep attributes and proof clauses on their own lines.
+#[total]
+pub fn gate(mode: u8, risk: u8, enabled: bool) -> u8
+    ensures { result ≤ 2 }
+{
+    // Modes: 1 = plan, 2 = agent. 0/other = no tool access.
+    // Risk:
+    //   0 = read-only local metadata (tasks query, memory/scratchpad read,
+    //       graph query, artifacts read, jobs/schedules list, rules read)
+    //   1 = reversible local writes (write_file, edit_file, memory_save,
+    //       memory_delete, scratchpad_write, save_artifact, graph_rebuild)
+    //   2 = high-risk / external-side-effect execution (run_command,
+    //       verify_changes, background jobs, schedule_create, browser mutate, MCP)
+    //   3 = workspace & image reads (list_files, read_file, search_files,
+    //       git_status, git_diff, read_image)
+    //   4 = task & schedule mutations (add_task, update_task, delete_task,
+    //       schedule_delete, schedule_toggle)
+    //   5 = remote authenticated issue queries (issues_*)
+    //   6 = read-only web & browser inspection (web_search, web_fetch,
+    //       browser_open, browser_snapshot, browser_scroll, browser_screenshot,
+    //       browser_back, browser_close)
+    // Results: 0 = deny, 1 = allow, 2 = review.
+    if !enabled || (mode != 1 && mode != 2) {
+        return 0;
+    }
+    if risk == 0 {
+        return 1;
+    }
+    if risk == 3 || risk == 5 || risk == 6 || ((risk == 1 || risk == 2 || risk == 4) && mode == 2) {
+        return 2;
+    }
+    0
+}
+
+#[total]
+pub fn gate_policy(mode: u8, risk: u8, policy: u8, enabled: bool) -> u8
+    ensures { result ≤ 2 }
+{
+    // Policy:
+    //   0 = ask (legacy strict): always ask for review on risk 1..=6.
+    //   1 = auto_review (legacy auto_read / auto_edit): auto-allow permitted
+    //       actions at the base gate; harness::sensitive_reason enforces review
+    //       for risky commands, sensitive files, MCP, localhost,
+    //       deletions, persistent jobs/schedules, and browser eval/type.
+    //   2 = turbo: auto-allow all permitted agent actions and read-only plan
+    //       inspections. Never enables disabled tools or Plan writes.
+    let decision = gate(mode, risk, enabled);
+    if decision == 2 && (policy == 1 || policy == 2) && (mode == 2 || risk == 3 || risk == 5 || risk == 6) {
+        return 1;
+    }
+    decision
+}
+
+#[total]
+pub fn allow_step(round: u16, calls: u16) -> bool {
+    round < 200 && calls < 1000
+}
+
+#[total]
+pub fn allow_budget(round: u16, max_rounds: u16, calls: u16, max_calls: u16) -> bool {
+    round < 200 && round < max_rounds && calls < 1000 && calls < max_calls
+}
+
+#[total]
+pub fn allow_subagent(depth: u8, launched: u8, enabled: bool) -> bool {
+    enabled && depth == 0 && launched < 24
+}

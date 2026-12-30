@@ -1,0 +1,5 @@
+Package {
+    name: "priority"
+    version: "0.2.0"
+    ffi: Ffi { symbols: ["rank_task", "score_match", "context_health"] }
+}

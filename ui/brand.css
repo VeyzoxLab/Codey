@@ -1,0 +1,131 @@
+.codey-logo {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  color: var(--white, #09090b);
+  --bolt-active: var(--purple, #7443df);
+}
+.codey-logo[aria-hidden] svg,
+button.codey-logo svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.codey-logo path {
+  transform-origin: center;
+  transform-box: view-box;
+  transition: fill 0.22s ease;
+}
+.codey-logo .bolt-north {
+  --dx: -1;
+  --dy: 1;
+}
+.codey-logo .bolt-south {
+  --dx: 1;
+  --dy: -1;
+}
+.codey-logo[data-phase='review'] {
+  color: #e4a658;
+}
+.codey-logo:is([data-phase='waiting'], [data-phase='tool'], [data-phase='reply']) .bolt-south,
+.brand:hover .bolt-south {
+  fill: var(--bolt-active);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .codey-logo[data-phase='idle'] path {
+    animation: bolt-assemble 0.94s cubic-bezier(0.19, 0.77, 0.18, 1) backwards;
+  }
+  .codey-logo[data-phase='idle'] .bolt-south {
+    animation-delay: 65ms;
+  }
+  .codey-logo[data-phase='waiting'] path {
+    animation: bolt-breathe 1.55s ease-in-out infinite;
+  }
+  .codey-logo[data-phase='tool'] svg {
+    animation: bolt-turn 1.3s cubic-bezier(0.68, 0.02, 0.25, 1) infinite alternate;
+  }
+  .codey-logo[data-phase='reply'] path {
+    animation: bolt-write 1.85s ease-in-out infinite;
+  }
+  .codey-logo[data-phase='reply'] .bolt-south {
+    animation-delay: -0.925s;
+  }
+  .codey-logo[data-phase='review'] path {
+    animation: bolt-hold 0.28s ease-out both;
+  }
+  .codey-logo[data-phase='settled'] path {
+    animation: bolt-settle 0.62s cubic-bezier(0.18, 0.74, 0.22, 1) both;
+  }
+  .brand:hover .codey-logo:is([data-phase='idle'], [data-phase='settled']) svg {
+    animation: bolt-interlock 0.58s cubic-bezier(0.3, 0.72, 0.24, 1);
+  }
+}
+@keyframes bolt-assemble {
+  from {
+    transform: translate(calc(var(--dx) * 25%), calc(var(--dy) * 34%)) rotate(-24deg);
+    opacity: 0.1;
+  }
+  55% {
+    transform: translate(calc(var(--dx) * 8%), calc(var(--dy) * 10%)) rotate(-5deg);
+    opacity: 1;
+  }
+  83% {
+    transform: translate(0, 0) rotate(1.4deg);
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes bolt-breathe {
+  50% {
+    transform: translate(calc(var(--dx) * 5%), calc(var(--dy) * 7%));
+    opacity: 0.74;
+  }
+}
+@keyframes bolt-turn {
+  0%,
+  16% {
+    transform: rotate(0);
+  }
+  84%,
+  100% {
+    transform: rotate(180deg);
+  }
+}
+@keyframes bolt-hold {
+  to {
+    transform: translate(calc(var(--dx) * 4%), calc(var(--dy) * 5%));
+  }
+}
+@keyframes bolt-write {
+  50% {
+    opacity: 0.55;
+    transform: translate(calc(var(--dx) * 2%), calc(var(--dy) * 3%));
+  }
+}
+@keyframes bolt-settle {
+  0% {
+    transform: translate(calc(var(--dx) * 6%), calc(var(--dy) * 8%));
+    fill: var(--bolt-active);
+  }
+  70% {
+    transform: rotate(2deg);
+  }
+  100% {
+    transform: none;
+    fill: currentColor;
+  }
+}
+@keyframes bolt-interlock {
+  45% {
+    transform: rotate(-12deg) scale(1.08);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .codey-logo path {
+    transition: none;
+  }
+}

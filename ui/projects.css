@@ -1,0 +1,51 @@
+.project-children {
+  border-left: 1px solid var(--border);
+  margin: 4px 0 8px 19px;
+  padding-left: 6px;
+}
+.project-list .recent > button:first-child {
+  padding-right: 28px;
+}
+.project-list .side-title,
+.project-chats h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.project-chats {
+  margin: 26px auto;
+  width: 100%;
+}
+.project-chats h3 {
+  font-size: 14px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+  margin-bottom: 6px;
+}
+.project-chats p,
+.project-chats small {
+  color: var(--dim);
+  font-weight: 400;
+  font-size: 13px;
+}
+.project-chats .recent {
+  height: 42px;
+  color: var(--fg);
+}
+.project-crumb {
+  max-width: 32%;
+  color: var(--purple);
+  flex-shrink: 0;
+}
+.project-title {
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.project-title button {
+  color: var(--dim);
+  font-size: 13px;
+}
+.project-title button:hover,
+.project-crumb:hover {
+  color: var(--white);
+}

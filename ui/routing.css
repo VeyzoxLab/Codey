@@ -1,0 +1,92 @@
+.routing,
+.route-controls {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.routing p {
+  margin: 0;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.route-roles {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  min-width: 0;
+}
+.route-role {
+  display: grid;
+  grid-template-columns: 1fr minmax(220px, 45%);
+  align-items: center;
+  padding: 16px;
+  gap: 20px;
+}
+.route-role + .route-role {
+  border-top: 1px solid var(--border);
+}
+.route-role strong {
+  display: block;
+  color: var(--white);
+  margin-bottom: 4px;
+}
+.route-controls {
+  gap: 7px;
+}
+.route-select,
+.route-active,
+.routing .route-check {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  gap: 8px;
+  min-width: 0;
+}
+.route-select select,
+.route-controls select,
+.route-controls input {
+  min-width: 0;
+  width: 100%;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.route-select select {
+  flex: 1;
+}
+.route-select svg {
+  flex-shrink: 0;
+}
+.route-check input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--purple);
+  margin: 0;
+}
+.route-active {
+  max-width: 100%;
+  justify-content: flex-start;
+  margin-bottom: 4px;
+}
+.route-active .subtle {
+  display: block;
+  min-width: 0;
+  color: var(--purple);
+  font-size: 12px;
+}
+.route-actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.access-request {
+  overflow-wrap: anywhere;
+}
+.access-request code {
+  white-space: pre-wrap;
+}
+@media (max-width: 620px) {
+  .route-role {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 12px;
+  }
+}

@@ -1,0 +1,62 @@
+# Build outputs and local toolchains. Keep both lockfiles and public/priority.wasm.
+/target/
+node_modules/
+/dist/
+/.tools/
+/release/
+/installer/store.local.json
+*.msix
+/rattle/bazel-*/
+*.tsbuildinfo
+*.exe
+*.pdb
+
+# Test results, browser captures, and logs
+/qa-output/
+/coverage/
+/playwright-report/
+/test-results/
+*.log
+*.dmp
+
+# Local Codey data, including when CODEY_HOME points at this checkout
+/.codey-home/
+/.commandcode/
+/artifacts/
+/browser-profile/
+/codex/
+/graphs/
+/graphify-out/
+/webview/
+/rules.md
+*.sqlite*
+*.db
+*.db-*
+
+# Credentials and machine-specific environment settings
+.env*
+!.env.example
+!.env.*.example
+!.env.sample
+.npmrc
+/.codex/auth.json
+/.aws/
+/supabase/.temp/
+/supabase/.branches/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Editor and operating system files
+.idea/
+.vscode/
+.vs/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+/rattle/MODULE.bazel.lock

@@ -1,0 +1,27 @@
+# Changelog
+
+## Unreleased
+
+- Discover nested `AGENTS.md` / `CODEY.md` / `.codey/rules.md` by folder (bounded depth/count/size) and add path-scoped `read_rules`.
+- Respect nested `.gitignore` rules in `search_files` / `list_files`, with `include_ignored` override.
+- Add `apply_patch` for multi-file Add/Update/Delete patches with pre-validation, undo history and rollback on partial failure.
+- Add optional LSP diagnostics after edits (`lspEnabled`, `lspServers`, `lspTimeoutMs`) with reusable stdio sessions.
+- Support MCP OAuth 2.1 PKCE (metadata discovery, dynamic registration, token refresh) and MCP resources list/read tools.
+- Redesign Settings with grouped sticky sections, embedded Models/Connections/Tools/Monitor views, LSP controls and a decluttered main sidebar/header.
+
+- Auto-compact long agent and subagent turns near the model context window, keep the original goal and recent turns, save dropped transcripts as artifacts and emit `context_compacted` events.
+- Run independent local read-only tool calls concurrently in Auto Review and Turbo modes.
+- Discover project skills from `.codey/skills/<id>/SKILL.md` and `.agents/skills` alongside built-in workflows.
+- Add Anthropic prompt-caching breakpoints for the system prompt and stable tool catalog.
+- Give `verify_changes` a 180-second default timeout (`verifyTimeoutSecs`) and tighten sensitive-path and risky-command classification to avoid substring false positives.
+
+- Replace WiX MSI packaging with Windows SDK MSIX packages and separate Community and Partner Center identities.
+
+- Group chats in local projects with one task board and an optional folder per project.
+- Recover interrupted provider streams with bounded retries and a 90-second idle timeout.
+- Run Windows shell and stdio MCP processes in AppContainer jobs and support a local PreToolUse veto.
+
+- Separate Community and Official build paths, development profiles and web ports.
+- Include Harness V2 in UI checks and keep legacy approval limits for existing profiles.
+- Package reviewed documentation images and isolate archives by variant.
+- Add contributor guidance and Windows checks.

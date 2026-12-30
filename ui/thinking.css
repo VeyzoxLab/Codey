@@ -1,0 +1,203 @@
+.thinking {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 0.55em;
+  font-size: 17px;
+  line-height: 1;
+  font-weight: 480;
+  height: 2.36em;
+  padding: 0 0.99em 0 0.8em;
+  border-radius: 0.94em;
+  background: #030205;
+  color: #a6a0b3;
+  box-shadow:
+    0 0 0 1px #ffffff0a,
+    0 0.28em 0.68em -0.18em #0009,
+    inset 0 -1px 0 #9978e810;
+  vertical-align: middle;
+  user-select: none;
+}
+.thinking-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  grid-template-rows: repeat(7, 1fr);
+  width: 1.22em;
+  height: 1.22em;
+  flex-shrink: 0;
+}
+.thinking-grid > span {
+  position: relative;
+  margin: 0.028em;
+  background: #271c3c;
+  border-radius: 32%;
+}
+.thinking-grid i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: #ceb2ff;
+  box-shadow:
+    0 0 0.08em #bb92ff,
+    0 0 0.24em #8b42fffa,
+    0 0 0.48em #8136ff91;
+  opacity: 0;
+}
+.thinking-grid i.lit {
+  opacity: 0.92;
+}
+.thinking-type {
+  display: inline-flex;
+  align-items: baseline;
+  font-size: 1em;
+  line-height: 1.3;
+  letter-spacing: -0.035em;
+}
+.thinking-type span {
+  position: relative;
+}
+.thinking-type i::after {
+  content: attr(data-letter);
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking {
+    color: #ded3ff;
+  }
+}
+.thinking-type i {
+  position: absolute;
+  inset: 0;
+  font-style: normal;
+  opacity: 0;
+  color: #f3eaff;
+  text-shadow:
+    0 0 0.18em #c5a3ff,
+    0 0 0.43em #a364ff,
+    0 0 0.73em #8b35ffd9;
+}
+.thinking-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.thinking-line small {
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .thinking-line {
+    animation: show-thinking 0.18s ease-out 0.12s both;
+  }
+}
+@keyframes show-thinking {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.thinking-settings {
+  margin-top: 30px;
+}
+.thinking-settings h3 {
+  margin: 0;
+}
+.thinking-settings .subtle[aria-pressed='true'] {
+  color: var(--purple);
+}
+.thinking-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 12px;
+}
+.thinking-options button {
+  padding: 26px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  gap: 18px;
+  background-color: #19191c;
+  background-image: radial-gradient(#ffffff0c 0.78px, transparent 0.92px);
+  background-size: 6px 6px;
+}
+.thinking-options button:hover {
+  border-color: #555164;
+}
+.thinking-options button[aria-pressed='true'] {
+  border-color: #ab8dff;
+}
+.thinking-options .thinking {
+  font-size: 22px;
+}
+.thinking-options button > span:last-child {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  gap: 6px;
+}
+.thinking-options button[aria-pressed='true'] > span:last-child {
+  color: var(--purple);
+}
+.thinking[role='button'] {
+  cursor: pointer;
+  transition:
+    box-shadow 0.16s,
+    filter 0.16s;
+}
+.thinking[role='button']:hover {
+  box-shadow:
+    0 0 0 1px #c0abff40,
+    0 0.28em 0.68em -0.18em #0009,
+    inset 0 -1px 0 #9978e820;
+}
+.thinking[role='button']:focus-visible {
+  outline: 2px solid var(--purple);
+  outline-offset: 2px;
+}
+.thinking.done {
+  color: #ded3ff;
+}
+.thinking.done .thinking-type i {
+  opacity: 0.92;
+  text-shadow:
+    0 0 0.14em #c5a3ff88,
+    0 0 0.34em #a364ff55;
+}
+.thinking.done .thinking-grid i.lit {
+  opacity: 0.62;
+}
+.thinking-caret {
+  margin-left: -0.1em;
+  color: #9e96b3;
+  transition: rotate 160ms var(--out, cubic-bezier(0.18, 0.78, 0.21, 1));
+}
+.thinking[aria-expanded='true'] .thinking-caret {
+  rotate: 180deg;
+}
+.thinking-block {
+  margin: 4px 0 8px;
+}
+.thinking-block .thinking-line {
+  margin-top: 4px;
+}
+.thinking-drawer {
+  margin-top: 8px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #141419;
+  color: #b7b5c6;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow: auto;
+}
+:root[data-theme='light'] .thinking-drawer {
+  background: #f4f4f8;
+  color: #4b4958;
+}

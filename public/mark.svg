@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 560 560" role="img" aria-label="Codey">
+  <rect x="4" y="4" width="552" height="552" rx="130" fill="#fff" stroke="#e4e3e7" stroke-width="6"/>
+  <g fill="#09090b" transform="translate(280 280) scale(.92) translate(-490 -490)">
+    <path class="bolt-north" d="M575 253H562Q557 253 553 258L299 539C293 546 297 557 306 557H501L427 514Z"/>
+  <path class="bolt-south" d="M405 727H418Q423 727 427 722L681 441C687 434 683 423 674 423H479L553 466Z"/>
+  </g>
+</svg>
