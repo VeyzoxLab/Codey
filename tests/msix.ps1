@@ -25,6 +25,8 @@ if ($parsed.Package.Identity.Name -cne $fixture.Name -or
     $parsed.GetElementsByTagName('uap:VisualElements').Item(0).GetAttribute('DisplayName') -cne $fixture.DisplayName) {
     throw 'Incorrect mapping of Store identity'
 }
+$fourPart = New-CodeyManifest official '0.4.2.1' ($fixture | ConvertTo-Json)
+if ($fourPart.Package.Identity.Version -cne '1.4.2.1') { throw 'Incorrect mapping of four-part version' }
 $community = New-CodeyManifest community '1.0.0' ($fixture | ConvertTo-Json)
 if ($community.Package.Identity.Name -ne 'Codey.Community' -or
     $community.Package.Identity.Version -ne '2.0.0.0') { throw 'Community isolation or version failure' }
@@ -55,7 +57,7 @@ try {
     if ($paths -match '/(store\.local\.json|\.env\.official|[^/]+\.pfx|[^/]+\.msi)$') {
         throw 'Private settings or stale installer in source archive'
     }
-    foreach ($file in 'scripts/msix.ps1','tests/msix.ps1','installer/AppxManifest.xml','installer/store.example.json') {
+    foreach ($file in 'scripts/msix.ps1','tests/msix.ps1','installer/AppxManifest.xml','installer/store.example.json','VERSION') {
         if ($paths -notcontains "Codey-Source/$file") { throw "Missing source file $file" }
     }
 } finally { $source.Dispose() }

@@ -14,13 +14,15 @@ function New-CodeyManifest {
     $installer = Join-Path $PSScriptRoot '../installer'
     $manifest = [xml](Get-Content -LiteralPath (Join-Path $installer 'AppxManifest.xml') -Encoding UTF8 -Raw)
     $identity = $manifest.Package.Identity
-    if ($Version -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Expected major.minor.patch' }
+    if ($Version -cnotmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Expected major.minor.patch or major.minor.patch.revision' }
+    $parts = $Version.Split('.')
     $v = [version]$Version
+    $revision = if ($parts.Count -eq 4) { [int]$parts[3] } else { 0 }
     # MSIX requires a nonzero first field. Keep this offset for all future releases.
-    if ($v.Major -ge 65535 -or $v.Minor -gt 65535 -or $v.Build -gt 65535) {
+    if ($v.Major -ge 65535 -or $v.Minor -gt 65535 -or $v.Build -gt 65535 -or $revision -gt 65535) {
         throw 'Version outside MSIX range'
     }
-    $identity.Version = '{0}.{1}.{2}.0' -f ($v.Major + 1),$v.Minor,$v.Build
+    $identity.Version = '{0}.{1}.{2}.{3}' -f ($v.Major + 1),$v.Minor,$v.Build,$revision
     if ($Variant -eq 'official') {
         $config = Join-Path $installer 'store.local.json'
         if (!$StoreIdentity -and (Test-Path -LiteralPath $config -PathType Leaf)) {

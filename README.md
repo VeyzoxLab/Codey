@@ -1,4 +1,4 @@
-# Codey 0.4.2
+# Codey 0.4.2.1
 
 [Tiếng Việt](README.vi.md) · [Architecture](docs/ARCHITECTURE.md) · [Sync](docs/SYNC.md) · [Contributing](CONTRIBUTING.md) · [Code signing policy](docs/CODE_SIGNING.md) · [Privacy](docs/PRIVACY.md)
 

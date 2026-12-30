@@ -19,8 +19,9 @@ jobs:
       - name: Check release tag
         shell: pwsh
         run: |
-          $version = (Get-Content Cargo.toml | Select-String '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag must match Cargo.toml" }
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -cnotmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid VERSION file' }
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag must match VERSION" }
       - run: npm ci
       - name: Prepare public client configuration
         shell: pwsh

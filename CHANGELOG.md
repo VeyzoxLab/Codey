@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.2.1
 
+- Bump the application release version to `0.4.2.1` (`VERSION` file); Windows file version and MSIX package version `1.4.2.1`, while Cargo keeps the SemVer base `0.4.2`.
 - Discover nested `AGENTS.md` / `CODEY.md` / `.codey/rules.md` by folder (bounded depth/count/size) and add path-scoped `read_rules`.
 - Respect nested `.gitignore` rules in `search_files` / `list_files`, with `include_ignored` override.
 - Add `apply_patch` for multi-file Add/Update/Delete patches with pre-validation, undo history and rollback on partial failure.

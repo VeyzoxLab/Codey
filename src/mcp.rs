@@ -241,7 +241,7 @@ struct Session<'a> {
 }
 
 fn client_info() -> Value {
-    json!({"name":"Codey","version":env!("CARGO_PKG_VERSION")})
+    json!({"name":"Codey","version":env!("CODEY_VERSION")})
 }
 
 impl Session<'_> {

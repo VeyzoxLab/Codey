@@ -38,11 +38,11 @@ Gói để nộp là `release/official/Codey-Windows-x64.msix`. Không gửi gó
 
 ## Trước khi gửi
 
-- Phiên bản gói là `(major + 1).minor.patch.0`. Ví dụ ứng dụng `0.4.2` tương ứng MSIX `1.4.2.0`. Giữ quy tắc này qua các phiên bản, kể cả sau khi ứng dụng đạt 1.0. Tăng phiên bản ứng dụng trước mỗi lần gửi bản cập nhật. Xem [quy tắc của Store](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements).
+- Phiên bản gói là `(major + 1).minor.patch.revision`, trong đó `revision` là phần thứ tư của `VERSION` (mặc định 0 nếu chỉ có 3 phần). Ví dụ ứng dụng `0.4.2` tương ứng MSIX `1.4.2.0`; ứng dụng `0.4.2.1` tương ứng MSIX `1.4.2.1`. Giữ quy tắc này qua các phiên bản, kể cả sau khi ứng dụng đạt 1.0. Tăng phiên bản ứng dụng trong `VERSION` trước mỗi lần gửi bản cập nhật. Xem [quy tắc của Store](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements).
 - Ứng dụng Win32 khai báo [runFullTrust](https://learn.microsoft.com/windows/apps/package-and-deploy/app-capability-declarations). Chuẩn bị giải thích cho bộ phận xét duyệt nếu được hỏi. Nội dung gợi ý bằng tiếng Anh nằm bên dưới.
 - Kiểm tra và công bố [chính sách quyền riêng tư](PRIVACY.md) ở URL công khai. Chuẩn bị ảnh chụp, mô tả, nhóm tuổi, thông tin hỗ trợ và hướng dẫn kiểm thử cho bên xét duyệt. Xem [danh mục kiểm tra MSIX](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist).
 - Kiểm tra khởi chạy từ Start, đọc và ghi workspace, WebView2, đăng nhập, cập nhật và gỡ cài đặt trên máy thử. Sao lưu hồ sơ trước khi chuyển đổi. Windows quản lý MSI cũ và MSIX mới độc lập nên chúng có thể cùng xuất hiện trong Start. Bản MSIX không tự gỡ bản MSI.
-- Đối với GitHub Actions, đặt biến kho mã `CODEY_STORE_IDENTITY` bằng nội dung JSON cùng các biến `CODEY_SUPABASE_URL` và `CODEY_SUPABASE_KEY`. JSON từ biến môi trường có ưu tiên cao hơn tệp cục bộ. Chạy **Official Windows MSIX candidate** từ tag khớp phiên bản Cargo. Workflow lưu gói để người phát hành kiểm tra.
+- Đối với GitHub Actions, đặt biến kho mã `CODEY_STORE_IDENTITY` bằng nội dung JSON cùng các biến `CODEY_SUPABASE_URL` và `CODEY_SUPABASE_KEY`. JSON từ biến môi trường có ưu tiên cao hơn tệp cục bộ. Chạy **Official Windows MSIX candidate** từ tag khớp phiên bản trong `VERSION`. Workflow lưu gói để người phát hành kiểm tra.
 
 ### Gợi ý giải trình quyền
 

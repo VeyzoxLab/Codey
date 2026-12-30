@@ -1,4 +1,4 @@
-# Codey 0.4.2
+# Codey 0.4.2.1
 
 [Code signing policy](docs/CODE_SIGNING.md) · [Quyền riêng tư và gỡ ứng dụng](docs/PRIVACY.md)
 

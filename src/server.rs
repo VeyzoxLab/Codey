@@ -101,14 +101,14 @@ pub async fn serve(home: PathBuf, port: u16) -> Res<String> {
             .timeout(Duration::from_secs(180))
             .connect_timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Codey/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Codey/", env!("CODEY_VERSION")))
             .build()
             .map_err(err)?,
         streaming: reqwest::Client::builder()
             .read_timeout(Duration::from_secs(90))
             .connect_timeout(Duration::from_secs(12))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Codey/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Codey/", env!("CODEY_VERSION")))
             .build()
             .map_err(err)?,
         approvals: Mutex::default(),

@@ -517,7 +517,7 @@ impl Session {
             .to_owned();
         let params = json!({
             "processId": Value::Null,
-            "clientInfo": {"name":"Codey","version":env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name":"Codey","version":env!("CODEY_VERSION")},
             "rootUri": root_uri,
             "workspaceFolders": [{"uri": root_uri, "name": name}],
             "capabilities": {

@@ -584,7 +584,7 @@ export function Settings({ initial }: { initial?: string }) {
 
   async function exportBackup() {
     const payload = {
-      version: '0.4.2',
+      version: '0.4.2.1',
       exportedAt: new Date().toISOString(),
       projects: data.projects.map(({ id, name }) => ({ id, name })),
       projectTasks: data.projectTasks,
@@ -1623,7 +1623,7 @@ export function Settings({ initial }: { initial?: string }) {
             </div>
             <div className="setting-row">
               <div className="stack grow">
-                <strong>Codey Desktop 0.4.2</strong>
+                <strong>Codey Desktop 0.4.2.1</strong>
               </div>
               <button type="button" className="subtle" onClick={() => popup('keys')}>
                 <Keyboard size={15} />

@@ -603,7 +603,7 @@ async fn model_catalog(
     for id in 0..=64 {
         let request = if id == 0 {
             json!({"method":"initialize","id":id,"params":{"clientInfo":{
-                "name":"codey","title":"Codey","version":env!("CARGO_PKG_VERSION")
+                "name":"codey","title":"Codey","version":env!("CODEY_VERSION")
             }}})
         } else {
             json!({"method":"model/list","id":id,"params":{

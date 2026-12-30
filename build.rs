@@ -23,6 +23,36 @@ fn bundle(root: &Path, dir: &Path, output: &mut String) {
     }
 }
 fn main() {
+    let version = fs::read_to_string("VERSION")
+        .expect("Read VERSION")
+        .trim()
+        .to_owned();
+    let parts: Vec<&str> = version.split('.').collect();
+    if !(parts.len() == 3 || parts.len() == 4)
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        panic!("VERSION must be major.minor.patch or major.minor.patch.revision");
+    }
+    let numbers: Vec<u64> = parts
+        .iter()
+        .map(|part| part.parse::<u64>().expect("Numeric VERSION"))
+        .collect();
+    if numbers.iter().any(|number| *number > 65535) {
+        panic!("VERSION component exceeds the Windows resource limit");
+    }
+    let major = numbers[0];
+    let minor = numbers[1];
+    let patch = numbers[2];
+    let revision = numbers.get(3).copied().unwrap_or(0);
+    let cargo_version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
+    let prefix = format!("{major}.{minor}.{patch}");
+    if cargo_version != prefix {
+        panic!("Cargo.toml version {cargo_version} must match VERSION prefix {prefix}");
+    }
+    println!("cargo:rerun-if-changed=VERSION");
+    println!("cargo:rustc-env=CODEY_VERSION={version}");
     let dist = Path::new(if cfg!(feature = "official") {
         "target/official/dist"
     } else {
@@ -55,10 +85,15 @@ fn main() {
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=assets/codey.ico");
+        let encoded = (major << 48) | (minor << 32) | (patch << 16) | revision;
         tauri_winres::WindowsResource::new()
             .set_icon("assets/codey.ico")
             .set("FileDescription", "Codey")
             .set("ProductName", "Codey")
+            .set("FileVersion", &version)
+            .set("ProductVersion", &version)
+            .set_version_info(tauri_winres::VersionInfo::FILEVERSION, encoded)
+            .set_version_info(tauri_winres::VersionInfo::PRODUCTVERSION, encoded)
             .compile()
             .unwrap();
     }

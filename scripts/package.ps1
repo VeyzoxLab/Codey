@@ -60,7 +60,13 @@ try {
         [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
     $cargo = Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.toml')
     if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Missing Cargo version' }
-    $version = $Matches[1]
+    $cargoVersion = $Matches[1]
+    $versionPath = Join-Path $root 'VERSION'
+    if (!(Test-Path -LiteralPath $versionPath -PathType Leaf)) { throw 'Missing VERSION file' }
+    $version = (Get-Content -Raw -LiteralPath $versionPath).Trim()
+    if ($version -cnotmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Invalid VERSION file' }
+    $prefix = ($version.Split('.')[0..2] -join '.')
+    if ($cargoVersion -cne $prefix) { throw "Cargo.toml version $cargoVersion must match VERSION prefix $prefix" }
     $heading = Get-Content -TotalCount 1 -LiteralPath (Join-Path $root 'README.md')
     if ($heading.Trim() -ne "# Codey $version") { throw "Update README.md for Codey $version" }
 
@@ -100,7 +106,7 @@ try {
     Write-CodeyArchive 'Codey-Windows-x64' ($common + @{'Codey.exe' = $exe})
     $sources = $common.Clone()
     foreach ($key in @('AGENTS.md','README.vi.md','.github/workflows/checks.yml','.github/workflows/windows-candidate.yml','.github/pull_request_template.md','.github/ISSUE_TEMPLATE/bug.md','.github/ISSUE_TEMPLATE/feature.md','SECURITY.md','CONTRIBUTING.md','CHANGELOG.md','rattle/MODULE.bazel','rattle/.bazelrc','.graphifyignore','.gitignore','.prettierrc','Cargo.toml','Cargo.lock','build.rs','index.html',
-        'tsconfig.json','vite.config.mjs','package.json','package-lock.json','assets/codey.ico','assets/codey-icon.png','installer/AppxManifest.xml','installer/store.example.json',
+        'tsconfig.json','vite.config.mjs','package.json','package-lock.json','assets/codey.ico','assets/codey-icon.png','installer/AppxManifest.xml','installer/store.example.json','VERSION',
         'rattle/BUILD.bazel','rattle/src/lib.rt','public/mark.svg','public/priority.js','public/priority.wasm')) {
         $sources[$key] = Join-Path $root $key
     }
