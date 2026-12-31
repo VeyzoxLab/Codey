@@ -240,10 +240,17 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
     let key = field(&req, "id");
     let data = &req["item"];
     match field(&req, "op") {
+        "thread_get" => s.db.get("threads", key),
+        "thread_search" => Ok(json!(s.db.search_threads(field(&req, "query"))?)),
         "load" => {
+            let threads = if req["summary"] == true {
+                s.db.thread_index()?
+            } else {
+                s.db.list("threads")?
+            };
             let profile = s.db.profile()?;
             Ok(
-                json!({"projects":s.db.list("projects")?, "projectTasks":s.db.list("projectTasks")?, "tasks": profile["tasks"], "threads":s.db.list("threads")?, "drafts":s.db.list("drafts")?, "accounts":s.db.list("accounts")?, "apps":s.db.list("apps")?, "settings":profile["settings"], "cloud":profile["cloud"],"cloudConfigured":s.db.cloud_config().is_ok(),"home":s.home}),
+                json!({"projects":s.db.list("projects")?, "projectTasks":s.db.list("projectTasks")?, "tasks": profile["tasks"], "threads":threads, "drafts":s.db.list("drafts")?, "accounts":s.db.list("accounts")?, "apps":s.db.list("apps")?, "settings":profile["settings"], "cloud":profile["cloud"],"cloudConfigured":s.db.cloud_config().is_ok(),"home":s.home}),
             )
         }
         "cloud_signup" => {

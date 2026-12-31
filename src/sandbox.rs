@@ -178,6 +178,7 @@ fn posix_spawn(
 #[derive(Default, Debug)]
 pub struct Access {
     pub network: bool,
+    #[cfg_attr(not(windows), allow(dead_code))] // SDK grants are Windows-only.
     pub sdk: Option<std::path::PathBuf>,
 }
 impl Access {
@@ -256,9 +257,18 @@ pub async fn shell(root: &Path, script: &str, access: Access) -> io::Result<Chil
         #[cfg(windows)]
         {
             let system = std::env::var("SystemRoot").map_err(io::Error::other)?;
+            let setup = r#"
+                Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
+                Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
+                [Console]::OutputEncoding = [Text.Encoding]::UTF8
+                [Environment]::CurrentDirectory = $env:CODEY_WORKSPACE
+                $null = New-PSDrive -Name Codey -PSProvider FileSystem -Root $env:CODEY_WORKSPACE -ErrorAction Stop
+                Set-Location -LiteralPath 'Codey:\' -ErrorAction Stop
+                if ($PWD.Drive.Name -ne 'Codey') { exit 91 }
+            "#;
             windows::spawn_with_access(&format!(r"{system}\System32\WindowsPowerShell\v1.0\powershell.exe"),
                 &["-NoLogo","-NoProfile","-NonInteractive","-Command",
-                    &format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::CurrentDirectory = $env:CODEY_WORKSPACE; New-PSDrive -Name Codey -PSProvider FileSystem -Root $env:CODEY_WORKSPACE -ErrorAction Stop | Out-Null; Set-Location -LiteralPath 'Codey:\\' -ErrorAction Stop; if ($PWD.Drive.Name -ne 'Codey') {{ exit 91 }}; {script}")],Some(&root),false,&access)
+                    &format!("{setup}\n{script}")],Some(&root),false,&access)
         }
         #[cfg(not(windows))]
         {

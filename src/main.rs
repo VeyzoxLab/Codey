@@ -90,6 +90,7 @@ fn main() {
         runtime.block_on(async {
             let _ = tokio::signal::ctrl_c().await;
         });
+        #[cfg(windows)]
         return;
     }
     #[cfg(windows)]

@@ -782,7 +782,7 @@ impl Session {
         ok: bool,
         round: u16,
     ) {
-        let cost = usage::estimate_cost_usd(provider, model, u);
+        let cost = usage::configured_cost(&self.config["modelPricing"], provider, model, u);
         {
             self.total_usage.lock().unwrap().add(u);
             *self.total_cost.lock().unwrap() += cost;

@@ -9,6 +9,9 @@
 | Thao tác | Hợp đồng |
 | --- | --- |
 | `load` | Trả về `projects`, `projectTasks`, `tasks`, `threads`, `drafts`, `accounts`, `apps`, `settings`, `cloud` và `home`. |
+| `load` với `summary: true` | Giao diện chỉ nhận tiêu đề và metadata từ bảng `thread_headers`. SQLite tạo chỉ mục lần đầu và cập nhật cùng giao dịch ghi, đổi dự án hoặc xóa chat. Bản tóm tắt có `unloaded: true` và không thể ghi đè lịch sử. |
+| `thread_get`, `thread_search` | Tải đầy đủ một chat theo `id` khi mở hoặc sao lưu. Giao diện hiển thị 60 tin gần nhất và cho xem thêm từng nhóm 60 tin. Tìm kiếm nội dung theo `query` trả về ID, bỏ qua nhật ký công cụ. |
+| `usage_stats` | `range: "all"` trả đủ các ngày có dữ liệu. Các nhóm xếp hạng và nhật ký gần nhất vẫn giới hạn số dòng. Trong Monitor, đặt đơn giá USD cho một triệu token input, cached và output theo đúng cặp provider/model. Giá tùy chỉnh áp dụng cho lượt mới, lưu cục bộ trong `settings.modelPricing`. |
 | `save`, `delete` | Truyền `kind` cùng `item` để ghi cả bản ghi, hoặc `id` để xóa. |
 | `models`, `login`, `login_status`, `connect`, `issues`, `folder` | Liệt kê mô hình, đăng nhập Codex, kiểm tra và lưu kết nối, đọc issue hoặc chọn thư mục. |
 | `workspace` | Đọc, tìm hoặc liệt kê tệp theo thao tác trực tiếp từ giao diện. |

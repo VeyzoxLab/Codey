@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import {
   type EventData,
+  type StreamEvent,
   type Row,
   type Mode,
   type Data,
@@ -35,7 +36,7 @@ export type Envelope = {
   resumeId?: string
   routing?: Routing
 }
-type Draft = {
+export type Draft = {
   routing?: Routing | null
   id: string
   text: string
@@ -121,7 +122,7 @@ function chatContext(messages: EventData[]) {
 }
 // Keep one SQLite writer per row. Slow checkpoints can never replace a later final answer.
 const writers = new Map<string, Promise<unknown>>()
-export function serialized(key: string, op: () => Promise<any>): Promise<any> {
+export function serialized<T>(key: string, op: () => Promise<T>): Promise<T> {
   const task = (writers.get(key) || Promise.resolve()).catch(() => {}).then(op)
   writers.set(key, task)
   const cleanup = () => {
@@ -189,7 +190,7 @@ export function useRuns(
   async function run(
     key: string,
     params: EventData,
-    receive: (e: EventData) => void,
+    receive: (e: StreamEvent) => void,
     prepare?: () => Promise<any>,
   ) {
     if (jobs.has(key)) throw new Error(tr('This chat is already running', 'Cuộc chat này đang chạy'))
