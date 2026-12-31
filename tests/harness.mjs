@@ -247,11 +247,12 @@ try {
     await title('Lập kế hoạch ra mắt').click()
     await page.getByTestId('opening-chat').waitFor()
     assert.equal(await box.count(), 0)
+    gate.resolve()
+    assert.equal(await box.inputValue(), 'Bản nháp chưa gửi')
   } finally {
     gate.resolve()
     await page.unroute('**/api', holdThread)
   }
-  assert.equal(await box.inputValue(), 'Bản nháp chưa gửi')
   await byline.locator('.bot[data-motion="off"]').waitFor()
   assert.equal(await byline.evaluate((el) => el.getAnimations({ subtree: true }).length), 0)
   await send('Chờ để dừng')
