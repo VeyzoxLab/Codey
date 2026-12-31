@@ -51,11 +51,116 @@ pub async fn list(client: &Client, app: &Value, key: &str) -> Res<Vec<Value>> {
     }
 }
 
+#[allow(dead_code)]
 pub async fn call(client: &Client, app: &Value, key: &str, name: &str, args: Value) -> Res<Value> {
+    let result = call_step(client, app, key, name, args, None, None).await?;
+    if input_required(&result)?.is_some() {
+        return Err("MCP server requested interactive input.".into());
+    }
+    Ok(result)
+}
+
+/// One round of `tools/call` with Multi Round-Trip Request support. Callers loop
+/// on `input_required` results, gather user answers, and retry with the echoed
+/// `requestState` and `inputResponses` (MCP 2026-07-28).
+pub async fn call_step(
+    client: &Client,
+    app: &Value,
+    key: &str,
+    name: &str,
+    args: Value,
+    request_state: Option<&Value>,
+    input_responses: Option<&Value>,
+) -> Res<Value> {
     if name.is_empty() || !args.is_object() {
         return Err("Invalid MCP tool name or arguments.".into());
     }
-    execute(client, app, key, Request::Call(name, args)).await
+    if let Some(state) = request_state
+        && (!state.is_string() || state.as_str().is_some_and(|s| s.len() > 64 * 1024))
+    {
+        return Err("Invalid MCP requestState.".into());
+    }
+    if let Some(responses) = input_responses
+        && !responses.is_object()
+    {
+        return Err("MCP input responses must be an object.".into());
+    }
+    execute(
+        client,
+        app,
+        key,
+        Request::Call {
+            name,
+            args,
+            state: request_state,
+            responses: input_responses,
+        },
+    )
+    .await
+}
+
+/// Returns `(inputRequests, requestState)` when a call result asks for user input.
+pub fn input_required(result: &Value) -> Res<Option<(Value, Value)>> {
+    let asks = result.get("inputRequests").filter(|v| !v.is_null());
+    let required = result["resultType"] == "input_required";
+    if !required && asks.is_none() {
+        return Ok(None);
+    }
+    let requests = asks.ok_or("MCP input request is missing inputRequests.")?;
+    let map = requests
+        .as_object()
+        .ok_or("MCP inputRequests must be an object.")?;
+    if map.is_empty() || map.len() > 16 {
+        return Err("MCP inputRequests must contain 1 to 16 entries.".into());
+    }
+    for (key, request) in map {
+        if key.is_empty()
+            || key.len() > 128
+            || key.chars().any(char::is_control)
+            || !request.is_object()
+        {
+            return Err("Invalid MCP input request key.".into());
+        }
+        if request["type"] != "elicitation" {
+            return Err("Unsupported MCP input request type.".into());
+        }
+        let message = request["message"]
+            .as_str()
+            .ok_or("MCP input request is missing a message.")?;
+        if message.len() > 4_000 || message.chars().any(char::is_control) {
+            return Err("Invalid MCP input request message.".into());
+        }
+        let schema = request
+            .get("schema")
+            .filter(|v| v.is_object())
+            .ok_or("MCP input request is missing a schema.")?;
+        if schema.to_string().len() > 64 * 1024 {
+            return Err("MCP input request schema is too large.".into());
+        }
+    }
+    let state = match result.get("requestState") {
+        Some(value) if value.is_string() => value.clone(),
+        None | Some(Value::Null) => Value::Null,
+        _ => return Err("Invalid MCP requestState.".into()),
+    };
+    Ok(Some((requests.clone(), state)))
+}
+
+pub async fn prompt(
+    client: &Client,
+    app: &Value,
+    key: &str,
+    name: &str,
+    arguments: Value,
+) -> Res<Value> {
+    if name.is_empty()
+        || name.len() > 512
+        || name.chars().any(char::is_control)
+        || !arguments.is_object()
+    {
+        return Err("Invalid MCP prompt name or arguments.".into());
+    }
+    execute(client, app, key, Request::Prompt { name, arguments }).await
 }
 
 /// Discover tools plus any advertised resources and prompts in one session.
@@ -82,10 +187,19 @@ pub async fn read_resource(client: &Client, app: &Value, key: &str, uri: &str) -
 #[allow(dead_code)]
 enum Request<'a> {
     Tools,
-    Call(&'a str, Value),
+    Call {
+        name: &'a str,
+        args: Value,
+        state: Option<&'a Value>,
+        responses: Option<&'a Value>,
+    },
     Discover,
     Resources,
     ReadResource(&'a str),
+    Prompt {
+        name: &'a str,
+        arguments: Value,
+    },
 }
 
 async fn execute(client: &Client, app: &Value, key: &str, request: Request<'_>) -> Res<Value> {
@@ -99,7 +213,12 @@ async fn execute(client: &Client, app: &Value, key: &str, request: Request<'_>) 
     let result = timeout(Duration::from_secs(90), async {
         session.negotiate().await?;
         match request {
-            Request::Call(name, args) => {
+            Request::Call {
+                name,
+                args,
+                state,
+                responses,
+            } => {
                 let mut headers = HeaderMap::new();
                 if session.is_modern_http() {
                     headers.insert("mcp-name", encode(name)?);
@@ -110,9 +229,16 @@ async fn execute(client: &Client, app: &Value, key: &str, request: Request<'_>) 
                         mirror_params(&def["inputSchema"], &args, &mut headers)?;
                     }
                 }
+                let mut params = json!({"name":name,"arguments":args});
+                if let Some(value) = state {
+                    params["requestState"] = value.clone();
+                }
+                if let Some(value) = responses {
+                    params["inputResponses"] = value.clone();
+                }
                 // Keep structuredContent, annotations and isError from the original result.
                 session
-                    .request("tools/call", json!({"name":name,"arguments":args}), headers)
+                    .request_inner("tools/call", params, headers, true)
                     .await
             }
             Request::Tools => session.tools().await,
@@ -140,6 +266,15 @@ async fn execute(client: &Client, app: &Value, key: &str, request: Request<'_>) 
             Request::ReadResource(uri) => {
                 session
                     .request("resources/read", json!({"uri": uri}), HeaderMap::new())
+                    .await
+            }
+            Request::Prompt { name, arguments } => {
+                session
+                    .request(
+                        "prompts/get",
+                        json!({"name": name, "arguments": arguments}),
+                        HeaderMap::new(),
+                    )
                     .await
             }
         }
@@ -279,7 +414,7 @@ impl Session<'_> {
             .request(
                 "initialize",
                 json!({
-                    "protocolVersion":self.version,"capabilities":{},"clientInfo":client_info()
+                    "protocolVersion":self.version,"capabilities":{"elicitation":{}},"clientInfo":client_info()
                 }),
                 HeaderMap::new(),
             )
@@ -401,6 +536,16 @@ impl Session<'_> {
     }
 
     async fn request(&mut self, method: &str, params: Value, headers: HeaderMap) -> Res<Value> {
+        self.request_inner(method, params, headers, false).await
+    }
+
+    async fn request_inner(
+        &mut self,
+        method: &str,
+        params: Value,
+        headers: HeaderMap,
+        allow_input: bool,
+    ) -> Res<Value> {
         let mut reply = self.send(method, params, headers).await?;
         if let Some(code) = reply["error"]["code"].as_i64() {
             return Err(format!("MCP server rejected {method} (JSON-RPC {code})."));
@@ -409,8 +554,8 @@ impl Session<'_> {
         if !result.is_object() {
             return Err(INVALID.into());
         }
-        if result.get("inputRequests").is_some() {
-            return Err("Tools requiring extra interactive input are not supported yet.".into());
+        if !allow_input && result.get("inputRequests").is_some() {
+            return Err("This MCP request requires interactive input.".into());
         }
         Ok(result)
     }
@@ -423,7 +568,7 @@ impl Session<'_> {
             params["_meta"] = json!({
                 "io.modelcontextprotocol/protocolVersion": MODERN,
                 "io.modelcontextprotocol/clientInfo": client_info(),
-                "io.modelcontextprotocol/clientCapabilities": {}
+                "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}}
             });
             extra.insert(
                 "mcp-method",
@@ -1370,6 +1515,76 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result["content"][0]["text"], "OK");
+    }
+
+    #[tokio::test]
+    async fn modern_input_required_mrtr_and_prompt() {
+        async fn handle(Json(body): Json<Value>) -> Json<Value> {
+            let result = match body["method"].as_str().unwrap() {
+                "server/discover" => json!({
+                    "supportedVersions":[MODERN],
+                    "capabilities":{"tools":{},"prompts":{}}
+                }),
+                "tools/call" => {
+                    if body["params"].get("inputResponses").is_none() {
+                        assert!(body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["elicitation"].is_object());
+                        json!({
+                            "resultType":"input_required",
+                            "inputRequests":{"confirm":{
+                                "type":"elicitation",
+                                "message":"Delete 3 files?",
+                                "schema":{"type":"boolean"}
+                            }},
+                            "requestState":"state-1"
+                        })
+                    } else {
+                        assert_eq!(body["params"]["inputResponses"]["confirm"], true);
+                        assert_eq!(body["params"]["requestState"], "state-1");
+                        json!({"content":[{"type":"text","text":"deleted"}]})
+                    }
+                }
+                "prompts/get" => {
+                    assert_eq!(body["params"]["name"], "hello");
+                    assert_eq!(body["params"]["arguments"]["name"], "Codey");
+                    json!({"messages":[{"role":"user","content":{"type":"text","text":"Hi Codey"}}]})
+                }
+                _ => panic!("Unexpected method"),
+            };
+            Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+        }
+        let (client, mut app) = serve(Router::new().route("/mcp", post(handle))).await;
+        app["tools"] = json!([{"name":"cleanup","inputSchema":{"type":"object"}}]);
+        app["prompts"] = json!([{"name":"hello"}]);
+        let first = call_step(&client, &app, "", "cleanup", json!({}), None, None)
+            .await
+            .unwrap();
+        let (requests, state) = input_required(&first).unwrap().unwrap();
+        assert_eq!(requests["confirm"]["message"], "Delete 3 files?");
+        assert_eq!(state, "state-1");
+        let done = call_step(
+            &client,
+            &app,
+            "",
+            "cleanup",
+            json!({}),
+            Some(&state),
+            Some(&json!({"confirm":true})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(done["content"][0]["text"], "deleted");
+        assert!(call(&client, &app, "", "cleanup", json!({})).await.is_err());
+        assert!(
+            input_required(&json!({
+                "resultType":"input_required",
+                "inputRequests":{"x":{"type":"sampling"}}
+            }))
+            .is_err()
+        );
+        let prompt_result = prompt(&client, &app, "", "hello", json!({"name":"Codey"}))
+            .await
+            .unwrap();
+        assert_eq!(prompt_result["messages"][0]["content"]["text"], "Hi Codey");
     }
 
     #[tokio::test]

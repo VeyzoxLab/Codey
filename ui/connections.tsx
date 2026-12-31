@@ -1417,21 +1417,60 @@ export function ConnectDialog({ type }: { type: string }) {
 }
 
 export function AppInfo({ item }: { item: Row }) {
-  const { popup, save, toast, data } = useApp()
+  const { popup, save, toast, data, put } = useApp()
   const [issues, setIssues] = useState<Row[]>(),
+    [info, setInfo] = useState<Row>(item),
     [error, setError] = useState('')
+  const isMcp = info.type === 'mcp' || info.type === 'stdio'
   return (
-    <Dialog title={item.name} close={() => popup()}>
-      {item.tools ? (
+    <Dialog title={info.name} close={() => popup()}>
+      {isMcp ? (
         <div className="log">
-          {!item.tools.length && <small>{tr('Server did not advertise any tools.', 'Máy chủ chưa cung cấp công cụ.')}</small>}
-          {item.tools.map((t: Row) => (
+          <div className="actions">
+            <button
+              type="button"
+              className="secondary"
+              onClick={async () => {
+                try {
+                  setError('')
+                  const updated = await rpc('refresh_app', { id: info.id })
+                  setInfo(updated)
+                  put('apps', updated)
+                  toast(tr('Connection refreshed', 'Đã làm mới kết nối'))
+                } catch (e) {
+                  setError(message(e))
+                }
+              }}
+            >
+              <RefreshCw />
+              {tr('Refresh tools', 'Làm mới công cụ')}
+            </button>
+          </div>
+          {error && <p className="error">{error}</p>}
+          {!info.tools?.length && <small>{tr('Server did not advertise any tools.', 'Máy chủ chưa cung cấp công cụ.')}</small>}
+          {info.tools?.map((t: Row) => (
             <details key={t.name}>
               <summary>{t.name}</summary>
               <p>{t.description}</p>
               <pre>{JSON.stringify(t.inputSchema, null, 2)}</pre>
             </details>
           ))}
+          {!!info.resources?.length && (
+            <details>
+              <summary>
+                {tr('Resources', 'Tài nguyên')} ({info.resources.length})
+              </summary>
+              <pre>{info.resources.map((r: Row) => `${r.name || ''} · ${r.uri}`).join('\n')}</pre>
+            </details>
+          )}
+          {!!info.prompts?.length && (
+            <details>
+              <summary>
+                {tr('Prompts', 'Mẫu lời nhắc')} ({info.prompts.length})
+              </summary>
+              <pre>{info.prompts.map((p: Row) => `${p.name}${p.description ? ' — ' + p.description : ''}`).join('\n')}</pre>
+            </details>
+          )}
         </div>
       ) : (
         <>
@@ -1440,7 +1479,7 @@ export function AppInfo({ item }: { item: Row }) {
             onClick={async () => {
               try {
                 setError('')
-                setIssues(await rpc('issues', { id: item.id }))
+                setIssues(await rpc('issues', { id: info.id }))
               } catch (e) {
                 setError(message(e))
               }
@@ -1463,7 +1502,7 @@ export function AppInfo({ item }: { item: Row }) {
                   className="icon"
                   title={tr('Import to tasks', 'Nhập vào việc cần làm')}
                   onClick={async () => {
-                    await save('tasks', { ...newTask(v.title, item.name), note: v.url })
+                    await save('tasks', { ...newTask(v.title, info.name), note: v.url })
                     toast(tr('Issue imported', 'Đã nhập issue'))
                   }}
                 >

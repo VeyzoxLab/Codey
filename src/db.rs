@@ -44,8 +44,165 @@ fn protect(data: &[u8], seal: bool) -> Res<Vec<u8>> {
     }
 }
 #[cfg(not(windows))]
-fn protect(_: &[u8], _: bool) -> Res<Vec<u8>> {
-    Err("No OS keychain is available on this platform. Use Ollama without a key.".into())
+fn protect(data: &[u8], seal: bool) -> Res<Vec<u8>> {
+    if seal {
+        if data.len() > 64 * 1024 {
+            return Err("Secret exceeds the 64 KiB keychain limit.".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        keychain::store(&id, data)?;
+        Ok(format!("kc:{id}").into_bytes())
+    } else {
+        let value = std::str::from_utf8(data).map_err(|_| "Invalid secret store reference.")?;
+        let id = value
+            .strip_prefix("kc:")
+            .ok_or("Invalid secret store reference.")?;
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err("Invalid secret store reference.".into());
+        }
+        keychain::load(id)
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+mod keychain {
+    use crate::Res;
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    fn current_os() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            "other"
+        }
+    }
+
+    pub(super) fn plan(
+        os: &str,
+        action: &str,
+        id: &str,
+        secret: Option<&[u8]>,
+    ) -> Res<(String, Vec<String>, Option<Vec<u8>>)> {
+        if id.is_empty()
+            || id.len() > 128
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_{}".contains(&b))
+        {
+            return Err("Invalid keychain entry id.".into());
+        }
+        match (os, action) {
+            ("macos", "store") => {
+                let secret = secret.ok_or("Missing secret value.")?;
+                if secret.len() > 64 * 1024 || secret.contains(&0) {
+                    return Err("Invalid secret value.".into());
+                }
+                let text = std::str::from_utf8(secret).map_err(|_| "Secret must be UTF-8.")?;
+                Ok((
+                    "/usr/bin/security".into(),
+                    vec![
+                        "add-generic-password".into(),
+                        "-U".into(),
+                        "-a".into(),
+                        id.into(),
+                        "-s".into(),
+                        "Codey".into(),
+                        "-w".into(),
+                        text.into(),
+                    ],
+                    None,
+                ))
+            }
+            ("macos", "load") => Ok((
+                "/usr/bin/security".into(),
+                vec![
+                    "find-generic-password".into(),
+                    "-a".into(),
+                    id.into(),
+                    "-s".into(),
+                    "Codey".into(),
+                    "-w".into(),
+                ],
+                None,
+            )),
+            ("linux", "store") => {
+                let secret = secret.ok_or("Missing secret value.")?;
+                if secret.len() > 64 * 1024 || secret.contains(&0) {
+                    return Err("Invalid secret value.".into());
+                }
+                Ok((
+                    "secret-tool".into(),
+                    vec![
+                        "store".into(),
+                        "--label=Codey".into(),
+                        "codey".into(),
+                        id.into(),
+                    ],
+                    Some(secret.to_vec()),
+                ))
+            }
+            ("linux", "load") => Ok((
+                "secret-tool".into(),
+                vec!["lookup".into(), "codey".into(), id.into()],
+                None,
+            )),
+            _ => Err(
+                "No OS keychain is available on this platform. Use Ollama without a key.".into(),
+            ),
+        }
+    }
+
+    fn run(plan: (String, Vec<String>, Option<Vec<u8>>)) -> Res<Vec<u8>> {
+        let (program, args, input) = plan;
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(
+                |_| "OS keychain tool was not found. Install secret-tool or use macOS Keychain.",
+            )?;
+        if let Some(data) = input {
+            let mut pipe = child.stdin.take().ok_or("Missing keychain stdin.")?;
+            pipe.write_all(&data)
+                .map_err(|_| "Could not send secret to the OS keychain.")?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|_| "Could not access the OS keychain.")?;
+        if !output.status.success() {
+            return Err("Could not access the OS keychain for this account.".into());
+        }
+        if output.stdout.len() > 1024 * 1024 {
+            return Err("OS keychain returned an oversized secret.".into());
+        }
+        let mut value = output.stdout;
+        while matches!(value.last(), Some(b'\n' | b'\r')) {
+            value.pop();
+        }
+        Ok(value)
+    }
+
+    pub(super) fn store(id: &str, secret: &[u8]) -> Res<()> {
+        let plan = plan(current_os(), "store", id, Some(secret))?;
+        run(plan)?;
+        Ok(())
+    }
+
+    pub(super) fn load(id: &str) -> Res<Vec<u8>> {
+        let plan = plan(current_os(), "load", id, None)?;
+        run(plan)
+    }
 }
 
 /// A profile is held only for one SQLite transaction. Its login identifier
@@ -318,6 +475,42 @@ impl Store {
             .map_err(err)?;
         Ok(count.max(0) as u64)
     }
+    pub fn usage_for_thread(&self, thread: &str) -> Res<(u64, f64)> {
+        if thread.is_empty() {
+            return Ok((0, 0.0));
+        }
+        let db = self.db.lock().unwrap();
+        let (tokens, cost): (i64, f64) = db
+            .query_row(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens),0),
+                    COALESCE(SUM(est_cost_usd),0.0)
+                 FROM usage_log WHERE thread_id=?1",
+                [thread],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(err)?;
+        Ok((tokens.max(0) as u64, cost.max(0.0)))
+    }
+    pub fn usage_for_project(&self, project: &str) -> Res<(u64, f64)> {
+        if project.is_empty() {
+            return Ok((0, 0.0));
+        }
+        let db = self.db.lock().unwrap();
+        let (tokens, cost): (i64, f64) = db
+            .query_row(
+                "SELECT COALESCE(SUM(input_tokens + output_tokens),0),
+                    COALESCE(SUM(est_cost_usd),0.0)
+                 FROM usage_log
+                 WHERE thread_id=?1 OR thread_id IN (
+                    SELECT id FROM items
+                    WHERE kind='threads' AND json_extract(data,'$.projectId')=?1
+                 )",
+                [project],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(err)?;
+        Ok((tokens.max(0) as u64, cost.max(0.0)))
+    }
     pub fn query_usage(&self, since_ms: i64) -> Res<Value> {
         let db = self.db.lock().unwrap();
         let (
@@ -330,7 +523,8 @@ impl Store {
             tokens_saved,
             ok_calls,
             total_latency,
-        ): (i64, i64, i64, i64, i64, f64, i64, i64, i64) = db
+            estimated_calls,
+        ): (i64, i64, i64, i64, i64, f64, i64, i64, i64, i64) = db
             .query_row(
                 "SELECT
                     COUNT(*),
@@ -341,7 +535,8 @@ impl Store {
                     COALESCE(SUM(est_cost_usd),0.0),
                     COALESCE(SUM(tokens_saved),0),
                     COALESCE(SUM(CASE WHEN ok=1 THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(latency_ms),0)
+                    COALESCE(SUM(latency_ms),0),
+                    COALESCE(SUM(CASE WHEN estimated=1 THEN 1 ELSE 0 END),0)
                  FROM usage_log WHERE ts >= ?1",
                 [since_ms],
                 |r| {
@@ -355,6 +550,7 @@ impl Store {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
+                        r.get(9)?,
                     ))
                 },
             )
@@ -531,6 +727,7 @@ impl Store {
                 "cachedTokens": cached_tokens,
                 "reasoningTokens": reasoning_tokens,
                 "totalTokens": input_tokens + output_tokens,
+                "estimatedCalls": estimated_calls,
                 "estCostUsd": est_cost_usd,
                 "latencyMs": total_latency,
                 "tokensSaved": tokens_saved,
@@ -900,6 +1097,24 @@ mod tests {
         db.save("drafts", json!({"id":draft["id"],"text":"memory only"}))
             .unwrap();
         assert_eq!(db.list("drafts").unwrap(), vec![draft]);
+    }
+    #[test]
+    fn keychain_plans_are_platform_scoped() {
+        let (program, args, stdin) =
+            keychain::plan("linux", "store", "id1", Some(b"secret")).unwrap();
+        assert_eq!(program, "secret-tool");
+        assert_eq!(args[0], "store");
+        assert_eq!(stdin.as_deref(), Some(b"secret".as_slice()));
+        let (program, args, stdin) = keychain::plan("linux", "load", "id1", None).unwrap();
+        assert_eq!(program, "secret-tool");
+        assert_eq!(args, vec!["lookup", "codey", "id1"]);
+        assert!(stdin.is_none());
+        let (program, args, _) = keychain::plan("macos", "store", "id1", Some(b"secret")).unwrap();
+        assert_eq!(program, "/usr/bin/security");
+        assert_eq!(args.last().map(String::as_str), Some("secret"));
+        assert!(keychain::plan("other", "store", "id1", Some(b"x")).is_err());
+        assert!(keychain::plan("linux", "store", "bad id", Some(b"x")).is_err());
+        assert!(keychain::plan("linux", "store", "id1", Some(b"a\0b")).is_err());
     }
     #[cfg(windows)]
     #[test]

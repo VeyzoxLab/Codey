@@ -38,35 +38,62 @@ impl TokenUsage {
     }
 }
 
-/// Fast UTF-8 byte-based fallback token estimator (~4 bytes/token).
+/// Fast Unicode-aware fallback token estimator. ASCII text costs roughly 4 bytes
+/// per token, while CJK/wide characters cost one token each (and emoji two).
 pub fn estimate_tokens(text: &str) -> u64 {
     if text.is_empty() {
-        0
-    } else {
-        (text.len() as u64).div_ceil(4)
+        return 0;
     }
+    let mut ascii = 0_u64;
+    let mut wide = 0_u64;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else if ch.len_utf8() >= 4 {
+            wide += 2;
+        } else {
+            wide += 1;
+        }
+    }
+    ascii.div_ceil(4) + wide
+}
+
+/// Mirrors `context::message_tokens` so compaction and usage fallback agree.
+pub fn estimate_message_tokens(message: &Value) -> u64 {
+    let mut tokens = 24_u64;
+    let content = match message["content"].as_str() {
+        Some(text) => estimate_tokens(text),
+        None => estimate_tokens(&message["content"].to_string()),
+    };
+    tokens = tokens.saturating_add(content);
+    if let Some(calls) = message["tool_calls"].as_array() {
+        for call in calls {
+            tokens = tokens
+                .saturating_add(estimate_tokens(&call.to_string()))
+                .saturating_add(4);
+        }
+    }
+    if let Some(images) = message["images"].as_array() {
+        // Provider APIs price an image near 1k tokens regardless of base64 size.
+        tokens = tokens.saturating_add(images.len() as u64 * 1_000);
+    }
+    tokens
 }
 
 pub fn estimate_messages_tokens(system: &str, messages: &[Value]) -> u64 {
-    let mut bytes = system.len() as u64;
-    for m in messages {
-        bytes += m["content"].to_string().len() as u64;
-        if let Some(calls) = m["tool_calls"].as_array() {
-            for c in calls {
-                bytes += c.to_string().len() as u64;
-            }
-        }
+    let mut tokens = estimate_tokens(system);
+    for message in messages {
+        tokens = tokens.saturating_add(estimate_message_tokens(message));
     }
-    bytes.div_ceil(4)
+    tokens
 }
 
 /// Approximate the prompt budget consumed by tool schemas sent to the model.
 pub fn estimate_tools_tokens(tools: &[Value]) -> u64 {
-    let mut bytes: u64 = 0;
-    for tool in tools {
-        bytes = bytes.saturating_add(tool.to_string().len() as u64 + 64);
-    }
-    bytes.div_ceil(4)
+    tools
+        .iter()
+        .map(|tool| estimate_tokens(&tool.to_string()).saturating_add(16))
+        .sum()
 }
 
 /// Approximate USD cost per call using published list-price tiers (USD per 1M tokens).
@@ -137,5 +164,11 @@ mod tests {
         assert!((claude - (1.5 + 0.15 + 1.5)).abs() < 0.001);
         assert_eq!(estimate_tokens("abcd"), 1);
         assert_eq!(estimate_tokens("abcde"), 2);
+        assert_eq!(estimate_tokens("你好世界"), 4);
+        let tool =
+            json!({"name":"read_file","description":"Read a file","inputSchema":{"type":"object"}});
+        assert!(estimate_tools_tokens(&[tool]) > 10);
+        let with_image = json!({"role":"user","content":"","images":[{"name":"a.png","data":"x"}]});
+        assert!(estimate_messages_tokens("", &[with_image]) >= 1_000);
     }
 }

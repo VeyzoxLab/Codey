@@ -335,10 +335,21 @@ async fn send(req: RequestBuilder, model: Option<&str>, has_images: bool) -> Res
         500..=599 => "Model service is temporarily unavailable.",
         _ => "Check the model name, context length, and tool-calling support.",
     };
-    match model {
-        Some(id) => Err(format!("HTTP {status} · {id} · {hint}")),
-        None => Err(format!("HTTP {status} · {hint}")),
+    let mut detail = match model {
+        Some(id) => format!("HTTP {status} · {id} · {hint}"),
+        None => format!("HTTP {status} · {hint}"),
+    };
+    if (status == 429 || (500..=599).contains(&status))
+        && let Some(secs) = res
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .filter(|secs| *secs <= 600)
+    {
+        detail.push_str(&format!(" · retry-after={secs}"));
     }
+    Err(detail)
 }
 
 fn check_size(n: usize) -> Result<()> {
@@ -1206,7 +1217,8 @@ pub async fn complete(
             break;
         }
     }
-    let est_in = crate::usage::estimate_messages_tokens(system, messages);
+    let est_in = crate::usage::estimate_messages_tokens(system, messages)
+        .saturating_add(crate::usage::estimate_tools_tokens(tools));
     let mut reply = stream.finish(endpoint.api, tools, &mut on_delta, &mut on_thinking)?;
     if reply.usage.is_empty() {
         reply.usage.input_tokens = est_in;

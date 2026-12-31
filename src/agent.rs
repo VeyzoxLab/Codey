@@ -47,6 +47,7 @@ struct Session {
     tx: Stream,
     stop: CancellationToken,
     root: PathBuf,
+    root_override: bool,
     mode: u8,
     max_tools: u16,
     depth: u8,
@@ -75,6 +76,7 @@ struct SubagentSpec {
     prompt: String,
     can_write: bool,
     choice: Value,
+    task_id: String,
 }
 
 pub fn validate_model(provider: &str, model: &str) -> Res<()> {
@@ -127,6 +129,57 @@ fn selected_account(choice: &Value, lookup: impl FnOnce(&str) -> Res<Value>) -> 
         account["effort"] = json!(level);
     }
     Ok(account)
+}
+
+fn quota_error(error: &str) -> bool {
+    error.starts_with("HTTP 429") || error.contains("Quota exceeded")
+}
+
+/// Turn prior chat/project spend into a remaining allowance for this run so
+/// cumulative budgets are enforced without changing the per-run session limits.
+fn apply_spent_budget(
+    config: &Value,
+    spent_tokens: u64,
+    spent_cost: f64,
+    token_key: &str,
+    cost_key: &str,
+    label: &str,
+) -> Res<Value> {
+    let mut out = config.clone();
+    let Some(obj) = out.as_object_mut() else {
+        return Err("Settings are invalid.".into());
+    };
+    if let Some(limit) = config[token_key].as_u64().filter(|n| *n > 0) {
+        if spent_tokens >= limit {
+            return Err(format!(
+                "{label} token budget reached ({spent_tokens}/{limit} tokens). Raise {token_key} or start a new chat."
+            ));
+        }
+        let remaining = limit.saturating_sub(spent_tokens);
+        let current = config["sessionTokenBudget"].as_u64().unwrap_or(0);
+        let capped = if current == 0 {
+            remaining
+        } else {
+            current.min(remaining)
+        };
+        obj.insert("sessionTokenBudget".into(), json!(capped));
+    }
+    if let Some(limit) = config[cost_key].as_f64().filter(|n| *n > 0.0) {
+        if spent_cost >= limit {
+            return Err(format!(
+                "{label} cost budget reached (${spent_cost:.4}/${limit:.4}). Raise {cost_key} or start a new chat."
+            ));
+        }
+        let remaining = limit - spent_cost;
+        let current = config["sessionCostBudgetUsd"].as_f64().unwrap_or(0.0);
+        let capped = if current <= 0.0 {
+            remaining
+        } else {
+            current.min(remaining)
+        };
+        obj.insert("sessionCostBudgetUsd".into(), json!(capped));
+    }
+    Ok(out)
 }
 
 fn reserve_subagent(used: &AtomicU8, depth: u8, enabled: bool) -> bool {
@@ -326,7 +379,7 @@ fn catalog(
     for spec in workspace::tools() {
         let risk = match field(&spec, "name") {
             "write_file" | "edit_file" => 1,
-            "run_command" => 2,
+            "run_command" | "git_commit" | "git_branch" => 2,
             _ => 3,
         };
         add(spec, risk, None);
@@ -361,25 +414,124 @@ fn catalog(
     );
 
     // Connected external apps & MCP servers
-    for app in s.db.list("apps")? {
-        let app = Arc::new(app);
+    let apps: Vec<Arc<Value>> = s.db.list("apps")?.into_iter().map(Arc::new).collect();
+    let total_mcp_tools: usize = apps
+        .iter()
+        .filter(|app| app["enabled"] == true && matches!(field(app, "type"), "mcp" | "stdio"))
+        .map(|app| app["tools"].as_array().map(Vec::len).unwrap_or(0))
+        .sum();
+    let mcp_limit = config["mcpToolLimit"].as_u64().unwrap_or(32).clamp(1, 512) as usize;
+    let defer_mcp = match config["mcpDeferredTools"].as_str() {
+        Some("always") => true,
+        Some("never" | "false") => false,
+        _ => config["mcpDeferredTools"] != false && total_mcp_tools > mcp_limit,
+    };
+    for app in apps {
         if app["enabled"] != true {
             continue;
         }
         let prefix = field(&app, "id").chars().take(8).collect::<String>();
         let label = field(&app, "name");
-        if let Some(specs) = app["tools"].as_array() {
-            for (i, tool) in specs.iter().enumerate() {
-                let original = field(tool, "name");
-                let clean = original
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .take(38)
-                    .collect::<String>();
-                let spec = json!({"name":format!("m_{prefix}_{i}_{clean}"),"description":format!("{label} / {original} · {}",field(tool,"description")),"inputSchema":tool["inputSchema"]});
-                add(spec, 2, Some((app.clone(), original.to_owned())));
+        let kind = field(&app, "type");
+        if matches!(kind, "mcp" | "stdio") {
+            if let Some(specs) = app["tools"].as_array() {
+                if defer_mcp && !specs.is_empty() {
+                    add(
+                        schema(
+                            &format!("mcp_search_{prefix}"),
+                            &format!(
+                                "{label} / Search {} deferred MCP tools and return matching schemas (max 20).",
+                                specs.len()
+                            ),
+                            json!({"query":{"type":"string","description":"Tool name or description keywords; empty lists available tools."}}),
+                            &[],
+                        ),
+                        0,
+                        Some((app.clone(), "@search".to_owned())),
+                    );
+                    add(
+                        schema(
+                            &format!("mcp_call_{prefix}"),
+                            &format!(
+                                "{label} / Call a deferred MCP tool by exact name. Search with mcp_search_{prefix} first to read its schema."
+                            ),
+                            json!({
+                                "name":{"type":"string","description":"Exact MCP tool name returned by search."},
+                                "arguments":{"type":"object","description":"Arguments object matching the tool inputSchema."}
+                            }),
+                            &["name"],
+                        ),
+                        2,
+                        Some((app.clone(), "@call".to_owned())),
+                    );
+                } else {
+                    for (i, tool) in specs.iter().enumerate() {
+                        let original = field(tool, "name");
+                        let clean = original
+                            .chars()
+                            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                            .take(38)
+                            .collect::<String>();
+                        let spec = json!({"name":format!("m_{prefix}_{i}_{clean}"),"description":format!("{label} / {original} · {}",field(tool,"description")),"inputSchema":tool["inputSchema"]});
+                        add(spec, 2, Some((app.clone(), original.to_owned())));
+                    }
+                }
             }
-        } else {
+            if let Some(prompts) = app["prompts"].as_array()
+                && !prompts.is_empty()
+            {
+                let names: Vec<Value> = prompts
+                    .iter()
+                    .take(64)
+                    .filter_map(|prompt| prompt["name"].as_str().map(|name| json!(name)))
+                    .collect();
+                add(
+                    schema(
+                        &format!("m_{prefix}_prompt"),
+                        &format!(
+                            "{label} / Fetch a reusable MCP prompt template with optional arguments"
+                        ),
+                        json!({
+                            "name":{"type":"string","enum":names},
+                            "arguments":{"type":"object","description":"Prompt argument values."}
+                        }),
+                        &["name"],
+                    ),
+                    2,
+                    Some((app.clone(), "@prompt_get".to_owned())),
+                );
+            }
+            if let Some(resources) = app["resources"].as_array()
+                && !resources.is_empty()
+            {
+                let uris: Vec<Value> = resources
+                    .iter()
+                    .take(64)
+                    .filter_map(|resource| resource["uri"].as_str())
+                    .map(|uri| json!(uri))
+                    .collect();
+                add(
+                    schema(
+                        &format!("m_{prefix}_resources_list"),
+                        &format!("{label} / List available MCP resources"),
+                        json!({}),
+                        &[],
+                    ),
+                    2,
+                    Some((app.clone(), "@resources_list".to_owned())),
+                );
+                add(
+                    schema(
+                        &format!("m_{prefix}_resource_read"),
+                        &format!("{label} / Read an MCP resource by URI"),
+                        json!({"uri": {"type": "string", "enum": uris}}),
+                        &["uri"],
+                    ),
+                    2,
+                    Some((app.clone(), "@resource_read".to_owned())),
+                );
+            }
+        } else if kind == "github" {
             add(
                 schema(
                     &format!("issues_{prefix}"),
@@ -390,36 +542,92 @@ fn catalog(
                 5,
                 Some((app.clone(), String::new())),
             );
-        }
-        if field(&app, "type") == "mcp"
-            && let Some(resources) = app["resources"].as_array()
-            && !resources.is_empty()
-        {
-            let uris: Vec<Value> = resources
-                .iter()
-                .take(64)
-                .filter_map(|resource| resource["uri"].as_str())
-                .map(|uri| json!(uri))
-                .collect();
             add(
                 schema(
-                    &format!("m_{prefix}_resources_list"),
-                    &format!("{label} / List available MCP resources"),
-                    json!({}),
-                    &[],
+                    &format!("github_pr_{prefix}"),
+                    &format!("{label} / Create a GitHub pull request (requires approval)"),
+                    json!({
+                        "title":{"type":"string"},
+                        "body":{"type":"string"},
+                        "head":{"type":"string","description":"Source branch already pushed to the repository."},
+                        "base":{"type":"string","description":"Target branch (default main)."},
+                        "draft":{"type":"boolean"}
+                    }),
+                    &["title", "head"],
                 ),
-                2,
-                Some((app.clone(), "@resources_list".to_owned())),
+                5,
+                Some((app.clone(), "@app_pr".to_owned())),
             );
             add(
                 schema(
-                    &format!("m_{prefix}_resource_read"),
-                    &format!("{label} / Read an MCP resource by URI"),
-                    json!({"uri": {"type": "string", "enum": uris}}),
-                    &["uri"],
+                    &format!("github_comment_{prefix}"),
+                    &format!(
+                        "{label} / Comment on a GitHub issue or pull request (requires approval)"
+                    ),
+                    json!({
+                        "number":{"type":"string","description":"Issue or PR number, e.g. 42 or #42."},
+                        "body":{"type":"string"}
+                    }),
+                    &["number", "body"],
                 ),
-                2,
-                Some((app.clone(), "@resource_read".to_owned())),
+                5,
+                Some((app.clone(), "@app_comment".to_owned())),
+            );
+            add(
+                schema(
+                    &format!("github_update_{prefix}"),
+                    &format!("{label} / Update or close a GitHub issue (requires approval)"),
+                    json!({
+                        "number":{"type":"string","description":"Issue number, e.g. 42 or #42."},
+                        "title":{"type":"string"},
+                        "body":{"type":"string"},
+                        "state":{"type":"string","enum":["open","closed"]},
+                        "labels":{"type":"array","items":{"type":"string"}}
+                    }),
+                    &["number"],
+                ),
+                5,
+                Some((app.clone(), "@app_update".to_owned())),
+            );
+        } else if kind == "linear" {
+            add(
+                schema(
+                    &format!("issues_{prefix}"),
+                    &format!("List issues from {label}"),
+                    json!({}),
+                    &[],
+                ),
+                5,
+                Some((app.clone(), String::new())),
+            );
+            add(
+                schema(
+                    &format!("linear_comment_{prefix}"),
+                    &format!("{label} / Comment on a Linear issue (requires approval)"),
+                    json!({
+                        "issue":{"type":"string","description":"Linear issue identifier such as ENG-123."},
+                        "body":{"type":"string"}
+                    }),
+                    &["issue", "body"],
+                ),
+                5,
+                Some((app.clone(), "@app_comment".to_owned())),
+            );
+            add(
+                schema(
+                    &format!("linear_update_{prefix}"),
+                    &format!(
+                        "{label} / Update a Linear issue title or description (requires approval)"
+                    ),
+                    json!({
+                        "issue":{"type":"string","description":"Linear issue identifier such as ENG-123."},
+                        "title":{"type":"string"},
+                        "description":{"type":"string"}
+                    }),
+                    &["issue"],
+                ),
+                5,
+                Some((app.clone(), "@app_update".to_owned())),
             );
         }
     }
@@ -440,6 +648,48 @@ impl Drop for SubagentGuard<'_> {
     fn drop(&mut self) {
         self.0.subagent_cancels.lock().unwrap().remove(&self.1);
     }
+}
+
+struct InputPending<'a>(&'a App, String);
+impl Drop for InputPending<'_> {
+    fn drop(&mut self) {
+        self.0.inputs.lock().unwrap().remove(&self.1);
+    }
+}
+
+fn mcp_search_tools(app: &Value, query: &str) -> Value {
+    let query = query.trim().to_lowercase();
+    let all = app["tools"].as_array().cloned().unwrap_or_default();
+    let total = all.len();
+    let mut hits = Vec::new();
+    let mut bytes = 0usize;
+    for tool in all {
+        let name = field(&tool, "name");
+        let desc = field(&tool, "description");
+        if !query.is_empty()
+            && !name.to_lowercase().contains(&query)
+            && !desc.to_lowercase().contains(&query)
+        {
+            continue;
+        }
+        let entry = json!({
+            "name": name,
+            "description": clip(desc, 600),
+            "inputSchema": tool["inputSchema"],
+        });
+        let size = entry.to_string().len();
+        if hits.len() >= 20 || bytes + size > 96 * 1024 {
+            break;
+        }
+        bytes += size;
+        hits.push(entry);
+    }
+    json!({
+        "total": total,
+        "matched": hits.len(),
+        "tools": hits,
+        "note": "Call the selected tool by exact name with the connection's mcp_call tool and an arguments object.",
+    })
 }
 
 impl Session {
@@ -709,6 +959,63 @@ impl Session {
         }
     }
 
+    async fn request_input(&self, requests: Value, app_name: &str) -> Res<Value> {
+        let (tx, rx) = oneshot::channel();
+        let key = id();
+        self.s.inputs.lock().unwrap().insert(key.clone(), tx);
+        let _pending = InputPending(&self.s, key.clone());
+        self.emit(json!({
+            "event": "input_request",
+            "id": key,
+            "subagent": self.subagent,
+            "name": app_name,
+            "requests": requests,
+            "root": self.root,
+        }));
+        match tokio::time::timeout(Duration::from_secs(300), rx).await {
+            Ok(Ok(Some(value))) if value.is_object() => {
+                self.emit(json!({
+                    "event": "input_end",
+                    "id": key,
+                    "subagent": self.subagent,
+                }));
+                Ok(value)
+            }
+            Ok(Ok(_)) => Err("MCP input request was cancelled.".into()),
+            _ => Err("MCP input request was cancelled or timed out.".into()),
+        }
+    }
+
+    async fn call_mcp_tool(
+        &self,
+        app: &Value,
+        bearer: &str,
+        name: &str,
+        args: Value,
+    ) -> Res<Value> {
+        let mut state = Value::Null;
+        let mut responses = Value::Null;
+        for _ in 0..4 {
+            let result = mcp::call_step(
+                &self.s.client,
+                app,
+                bearer,
+                name,
+                args.clone(),
+                (!state.is_null()).then_some(&state),
+                (!responses.is_null()).then_some(&responses),
+            )
+            .await?;
+            if let Some((requests, next_state)) = mcp::input_required(&result)? {
+                responses = self.request_input(requests, field(app, "name")).await?;
+                state = next_state;
+                continue;
+            }
+            return Ok(result);
+        }
+        Err("MCP server requested too many rounds of interactive input.".into())
+    }
+
     async fn dispatch(&self, name: &str, mut args: Value) -> Res<(Value, &'static str)> {
         let tool = self
             .tools
@@ -732,6 +1039,8 @@ impl Session {
                 | "apply_patch"
                 | "git_status"
                 | "git_diff"
+                | "git_commit"
+                | "git_branch"
                 | "run_command"
                 | "verify_changes"
                 | "start_background_job"
@@ -815,14 +1124,25 @@ impl Session {
         } else {
             None
         };
-        let needs_review =
-            extra || base_decision == 2 || (base_decision == 1 && sensitive.is_some());
+        let external_write = harness::external_write_tool(name);
+        let rules = current.get("approvalRules").cloned().unwrap_or(Value::Null);
+        let rule_allowed = base_decision != 0
+            && !extra
+            && !external_write
+            && harness::allowed_by_rule(&rules, name, &args);
+        let needs_review = !rule_allowed
+            && (extra
+                || base_decision == 2
+                || (base_decision == 1 && sensitive.is_some())
+                || (external_write && base_decision != 0));
         let approval_label = if base_decision == 0 {
             return Err("Tool is unavailable in this mode.".into());
         } else if needs_review {
             let before = draft.as_ref().map(|d| d.preview()).unwrap_or(Value::Null);
             self.approval(name, &args, tool, before, sensitive).await?;
             "approved"
+        } else if rule_allowed && policy != 2 {
+            "rule"
         } else if policy == 2 {
             "turbo"
         } else {
@@ -850,6 +1170,7 @@ impl Session {
         if !self.thread.is_empty()
             && (self.s.project_for(&self.thread)? != self.project
                 || (requires_ws
+                    && !self.root_override
                     && self
                         .s
                         .workspace_for(&json!({"thread":self.thread,"root":self.root}))?
@@ -954,10 +1275,27 @@ impl Session {
             if self.s.db.get("apps", key)? != **app {
                 return Err("Connection changed".into());
             }
-            let secret = self.s.db.key("apps", key)?;
             let raw = if original.is_empty() {
+                let secret = self.s.db.key("apps", key)?;
                 apps::issues(&self.s.client, app, &secret).await?
+            } else if original == "@search" {
+                mcp_search_tools(app, field(&args, "query"))
+            } else if matches!(
+                original.as_str(),
+                "@app_pr" | "@app_comment" | "@app_update"
+            ) {
+                let secret = self.s.db.key("apps", key)?;
+                match original.as_str() {
+                    "@app_pr" => {
+                        apps::create_pull_request(&self.s.client, app, &secret, &args).await?
+                    }
+                    "@app_comment" => {
+                        apps::comment_issue(&self.s.client, app, &secret, &args).await?
+                    }
+                    _ => apps::update_issue(&self.s.client, app, &secret, &args).await?,
+                }
             } else {
+                let secret = self.s.db.key("apps", key)?;
                 let (bearer, updated) = mcp::fresh_credential(&self.s.client, app, &secret).await?;
                 if let Some(new_secret) = updated {
                     let _ = self.s.db.update_key("apps", key, &new_secret);
@@ -971,11 +1309,52 @@ impl Session {
                         }
                         mcp::read_resource(&self.s.client, app, &bearer, uri).await?
                     }
-                    _ => mcp::call(&self.s.client, app, &bearer, original, args).await?,
+                    "@prompt_get" => {
+                        let prompt_name = field(&args, "name").trim();
+                        if !app["prompts"].as_array().is_some_and(|prompts| {
+                            prompts
+                                .iter()
+                                .any(|prompt| field(prompt, "name") == prompt_name)
+                        }) {
+                            return Err("Unknown MCP prompt. Refresh the connection first.".into());
+                        }
+                        let arguments = match args.get("arguments") {
+                            Some(value) if !value.is_null() => value.clone(),
+                            _ => json!({}),
+                        };
+                        mcp::prompt(&self.s.client, app, &bearer, prompt_name, arguments).await?
+                    }
+                    "@call" => {
+                        let target = field(&args, "name").trim();
+                        if target.is_empty() {
+                            return Err("Enter a deferred MCP tool name.".into());
+                        }
+                        if !app["tools"].as_array().is_some_and(|tools| {
+                            tools.iter().any(|tool| field(tool, "name") == target)
+                        }) {
+                            return Err("Unknown MCP tool. Search deferred tools first.".into());
+                        }
+                        let arguments = match args.get("arguments") {
+                            Some(value) if !value.is_null() => value.clone(),
+                            _ => json!({}),
+                        };
+                        if !arguments.is_object() {
+                            return Err("MCP tool arguments must be an object.".into());
+                        }
+                        self.call_mcp_tool(app, &bearer, target, arguments).await?
+                    }
+                    _ => self.call_mcp_tool(app, &bearer, original, args).await?,
                 }
             };
+            let source = if original.is_empty() {
+                "issues"
+            } else if original.starts_with("@app_") {
+                "app"
+            } else {
+                "mcp"
+            };
             let cit = self.citations.register(
-                if original.is_empty() { "issues" } else { "mcp" },
+                source,
                 field(app, "name"),
                 field(app, "url"),
                 &raw.to_string(),
@@ -983,7 +1362,7 @@ impl Session {
             self.emit(json!({"event": "citation", "item": cit}));
             let wrapped = harness::wrap_untrusted(
                 &self.nonce,
-                if original.is_empty() { "issues" } else { "mcp" },
+                source,
                 field(app, "name"),
                 cit["id"].as_str(),
                 raw,
@@ -991,6 +1370,12 @@ impl Session {
             return Ok((wrapped, approval_label));
         }
 
+        let shell_baseline =
+            if matches!(name, "run_command" | "verify_changes") && self.root.is_dir() {
+                workspace::git_baseline(&self.root).await
+            } else {
+                None
+            };
         let sub_id = self.subagent.clone().unwrap_or_default();
         let value = match name {
             "read_skill" => crate::skills::read_in(&self.root, field(&args, "id"))?,
@@ -1424,6 +1809,49 @@ impl Session {
                 raw
             }
         };
+        if let Some(baseline) = shell_baseline
+            && let Ok(found) = workspace::git_external_changes(&self.root, &baseline).await
+        {
+            let mut recorded = Vec::new();
+            for item in found {
+                let home = self.s.home.clone();
+                let root = self.root.clone();
+                let thread = self.thread.clone();
+                let sid = sub_id.clone();
+                let before = item.before;
+                let after = item.after;
+                let path = item.path;
+                let change = tokio::task::spawn_blocking(move || {
+                    changes::record_external(
+                        &home,
+                        &root,
+                        &path,
+                        before.as_deref(),
+                        after.as_deref(),
+                        &thread,
+                        &sid,
+                    )
+                })
+                .await
+                .map_err(err)
+                .and_then(|result| result);
+                if let Ok(change) = change
+                    && change.is_object()
+                {
+                    recorded.push(change);
+                }
+            }
+            if !recorded.is_empty() {
+                self.edits_made
+                    .fetch_add(recorded.len() as u16, Ordering::Relaxed);
+                self.verified_after_edit.store(false, Ordering::Relaxed);
+                if self.activity {
+                    for change in recorded {
+                        self.emit(json!({"event": "change", "item": change, "source": "shell"}));
+                    }
+                }
+            }
+        }
         Ok((value, approval_label))
     }
 
@@ -1605,9 +2033,38 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
         return Err("Account changed. Reopen the conversation.".into());
     }
     let config = s.db.get_in(&scope, "settings", "main")?;
-    let budget = harness::SessionBudget::new(&config);
+    let thread_name = field(&req, "thread").to_owned();
+    let project_name = s.project_for(&thread_name)?;
+    let mut budget_config = config.clone();
+    if !thread_name.is_empty() {
+        let (spent_tokens, spent_cost) = s.db.usage_for_thread(&thread_name)?;
+        budget_config = apply_spent_budget(
+            &budget_config,
+            spent_tokens,
+            spent_cost,
+            "chatTokenBudget",
+            "chatCostBudgetUsd",
+            "Chat",
+        )?;
+    }
+    if !project_name.is_empty() {
+        let (spent_tokens, spent_cost) = s.db.usage_for_project(&project_name)?;
+        budget_config = apply_spent_budget(
+            &budget_config,
+            spent_tokens,
+            spent_cost,
+            "projectTokenBudget",
+            "projectCostBudgetUsd",
+            "Project",
+        )?;
+    }
+    let budget = harness::SessionBudget::new(&budget_config);
     let rounds = budget.soft_rounds();
     let max_tools = config["agentTools"].as_u64().unwrap_or(400).clamp(32, 1000) as u16;
+    let verify_auto_fix = config["verifyAutoFixAttempts"]
+        .as_u64()
+        .unwrap_or(2)
+        .clamp(0, 5) as u8;
     let policy = policy_of(&config);
     let mode = match field(&req, "mode") {
         "plan" => 1,
@@ -1644,8 +2101,8 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
     };
     let nonce = harness::generate_nonce();
     let ctx = Arc::new(Session {
-        thread: field(&req, "thread").to_string(),
-        project: s.project_for(field(&req, "thread"))?,
+        thread: thread_name,
+        project: project_name,
         scope,
         subagent: None,
         orchestrator: orch_req.clone(),
@@ -1654,6 +2111,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
         tx,
         stop,
         root: root.clone(),
+        root_override: false,
         mode,
 
         max_tools,
@@ -1780,10 +2238,31 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
         field(&env_info, "detected_verify_command").to_owned()
     };
 
-    let a = account_obj;
-    let provider = field(&a, "provider");
-    let secret = auth::credential(&s, &a).await?;
-    let model = field(&a, "model");
+    let mut a = account_obj;
+    let mut provider = field(&a, "provider").to_owned();
+    let mut secret = auth::credential(&s, &a).await?;
+    let mut model = field(&a, "model").to_owned();
+    let mut fallback: Option<(Value, String, String, String)> = None;
+    let fallback_id = field(&config, "fallbackAccount").trim();
+    if !fallback_id.is_empty()
+        && fallback_id != field(&a, "id")
+        && let Ok(fallback_account) = s.db.get("accounts", fallback_id)
+    {
+        let requested = field(&config, "fallbackModel").trim();
+        let fallback_model = if requested.is_empty() {
+            field(&fallback_account, "model").to_owned()
+        } else {
+            requested.to_owned()
+        };
+        let requested_value = Value::String(fallback_model);
+        if let Ok(account) = run_account(fallback_account, Some(&requested_value))
+            && let Ok(key) = auth::credential(&s, &account).await
+        {
+            let p = field(&account, "provider").to_owned();
+            let m = field(&account, "model").to_owned();
+            fallback = Some((account, key, p, m));
+        }
+    }
     let mode_desc = match mode {
         1 => {
             "Plan only. Read context as needed. Return a short actionable Markdown checklist using - [ ] for each task. Never make changes."
@@ -1835,8 +2314,15 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
     } else if invoke_allowed || parallel_allowed {
         specs.push(schema(
             "create_subagent",
-            "Create a named subagent for this turn. No task starts yet. Pass the returned id to invoke_subagent or parallel_subagents to assign work. Read-only by default.",
-            json!({"name":{"type":"string"},"can_write":{"type":"boolean","description":"Allow edits and commands subject to current approvals in Agent mode."}}),
+            "Create a named subagent for this turn. No task starts yet. Pass the returned id to invoke_subagent or parallel_subagents to assign work. Read-only by default. Optionally pin a different account/model/effort and link a project task for handoff.",
+            json!({
+                "name":{"type":"string"},
+                "can_write":{"type":"boolean","description":"Allow edits and commands subject to current approvals in Agent mode."},
+                "account":{"type":"string","description":"Optional account ID from connected models. Defaults to the current account."},
+                "model":{"type":"string","description":"Optional model ID available on the selected account."},
+                "effort":{"type":"string","description":"Optional reasoning effort supported by the selected model."},
+                "task_id":{"type":"string","description":"Optional project task ID. The task is marked doing and receives the subagent status and summary."}
+            }),
             &["name"],
         ));
         if invoke_allowed {
@@ -1847,10 +2333,11 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
                     "agent": {"type": "string", "description": "ID returned by create_subagent."},
                     "role": {"type": "string"},
                     "prompt": {"type": "string"},
+                    "task_id": {"type": "string", "description": "Optional project task ID override for handoff."},
                     "max_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
                     "max_tools": {"type": "integer", "minimum": 1, "maximum": 300},
                     "timeout_secs": {"type": "integer", "minimum": 15, "maximum": 900},
-                    "isolation": {"type": "string", "enum": ["read_only", "approval", "staging"], "description": "read_only disables write/shell tools; writes require can_write."}
+                    "isolation": {"type": "string", "enum": ["read_only", "approval", "staging", "worktree"], "description": "read_only disables write/shell tools; writes require can_write. worktree runs in an isolated git worktree and returns a diff artifact."}
                 }),
                 &["agent", "prompt"],
             ));
@@ -1886,9 +2373,10 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
                                 "agent": {"type": "string"},
                                 "role": {"type": "string"},
                                 "prompt": {"type": "string"},
+                                "task_id": {"type": "string", "description": "Optional project task ID for handoff."},
                                 "max_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
                                 "max_tools": {"type": "integer", "minimum": 1, "maximum": 300},
-                                "isolation": {"type": "string", "enum": ["read_only", "approval", "staging"], "description": "read_only disables write/shell tools; writes require can_write."}
+                                "isolation": {"type": "string", "enum": ["read_only", "approval", "staging", "worktree"], "description": "read_only disables write/shell tools; writes require can_write."}
                             },
                             "required": ["agent", "prompt"],
                             "additionalProperties": false
@@ -1915,7 +2403,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
     }
 
     let tool_tokens = usage::estimate_tools_tokens(&specs);
-    let context_window = context::context_window(provider, model, &config);
+    let context_window = context::context_window(&provider, &model, &config);
 
     let rpm_limit = config["rateLimitRpm"].as_u64().unwrap_or(0);
     let mut rounds_cap: u16 = rounds;
@@ -1925,6 +2413,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
     let mut stalled_rounds: u8 = 0;
     let mut verify_retries: u8 = 0;
     let mut repair_attempts: u8 = 0;
+    let mut fallback_used = false;
 
     while round < 200 {
         if ctx.activity {
@@ -1980,7 +2469,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
             let attempt = if provider == "codex" {
                 codex::complete(
                     &s.profile(&a)?,
-                    model,
+                    &model,
                     field(&a, "effort"),
                     &system,
                     &history,
@@ -1993,10 +2482,10 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
                 providers::complete_with_retry(
                     &s.streaming,
                     |n| ctx.emit(json!({"event":"network_retry","attempt":n})),
-                    provider,
+                    &provider,
                     field(&a, "base"),
                     &secret,
-                    model,
+                    &model,
                     &system,
                     &mut history,
                     &specs,
@@ -2040,14 +2529,32 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
                     push_user_notice(&mut history, &repair_notice(&err, &specs));
                     continue;
                 }
+                Err(err) if quota_error(&err) && !fallback_used && fallback.is_some() => {
+                    if let Some((fb_account, fb_secret, fb_provider, fb_model)) = fallback.take() {
+                        ctx.emit(json!({
+                            "event": "provider_fallback",
+                            "from": {"provider": provider, "model": model},
+                            "to": {"provider": fb_provider, "model": fb_model},
+                            "reason": clip(&err, 300),
+                        }));
+                        a = fb_account;
+                        secret = fb_secret;
+                        provider = fb_provider;
+                        model = fb_model;
+                        fallback_used = true;
+                        repair_attempts = 0;
+                        continue;
+                    }
+                    return Err(err);
+                }
                 Err(err) => return Err(err),
             }
         };
         repair_attempts = 0;
         round = round.saturating_add(1);
         ctx.record_model_usage(
-            provider,
-            model,
+            &provider,
+            &model,
             &reply.usage,
             call_started.elapsed().as_millis(),
             true,
@@ -2070,7 +2577,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
                 && !effective_verify.is_empty()
                 && ctx.edits_made.load(Ordering::Relaxed) > 0
                 && !ctx.verified_after_edit.load(Ordering::Relaxed)
-                && verify_retries < 2
+                && verify_retries < verify_auto_fix
                 && ctx.tools.contains_key("verify_changes")
                 && round < rounds_cap
             {
@@ -2402,5 +2909,79 @@ mod tests {
         assert!(!gate::allow_subagent(0, 24, true));
         assert!(!gate::allow_subagent(1, 0, true));
         assert!(!gate::allow_subagent(0, 0, false));
+    }
+
+    #[test]
+    fn shared_budgets_and_rate_limit_fallback_helpers() {
+        assert!(quota_error(
+            "HTTP 429 · model · Quota exceeded · retry-after=2"
+        ));
+        assert!(quota_error("HTTP 500 · model · Quota exceeded"));
+        assert!(!quota_error("HTTP 500 · service temporarily unavailable"));
+        let cfg = json!({
+            "sessionTokenBudget": 1000,
+            "chatTokenBudget": 500,
+            "chatCostBudgetUsd": 1.0,
+            "projectTokenBudget": 2000,
+            "projectCostBudgetUsd": 2.0
+        });
+        let capped = apply_spent_budget(
+            &cfg,
+            200,
+            0.25,
+            "chatTokenBudget",
+            "chatCostBudgetUsd",
+            "Chat",
+        )
+        .unwrap();
+        assert_eq!(capped["sessionTokenBudget"], 300);
+        assert!((capped["sessionCostBudgetUsd"].as_f64().unwrap() - 0.75).abs() < 1e-9);
+        assert!(
+            apply_spent_budget(
+                &cfg,
+                500,
+                0.0,
+                "chatTokenBudget",
+                "chatCostBudgetUsd",
+                "Chat"
+            )
+            .is_err()
+        );
+        let project = apply_spent_budget(
+            &cfg,
+            1500,
+            0.5,
+            "projectTokenBudget",
+            "projectCostBudgetUsd",
+            "Project",
+        )
+        .unwrap();
+        assert_eq!(project["sessionTokenBudget"], 500);
+        assert_eq!(project["sessionCostBudgetUsd"], 1.5);
+        assert!(
+            apply_spent_budget(
+                &cfg,
+                1500,
+                2.0,
+                "projectTokenBudget",
+                "projectCostBudgetUsd",
+                "Project"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn mcp_deferred_search_is_scoped_and_bounded() {
+        let app = json!({"tools":[
+            {"name":"alpha","description":"First tool","inputSchema":{"type":"object"}},
+            {"name":"beta","description":"Search docs","inputSchema":{"type":"object"}}
+        ]});
+        let hit = mcp_search_tools(&app, "docs");
+        assert_eq!(hit["matched"], 1);
+        assert_eq!(hit["tools"][0]["name"], "beta");
+        let all = mcp_search_tools(&app, "");
+        assert_eq!(all["matched"], 2);
+        assert_eq!(all["total"], 2);
     }
 }

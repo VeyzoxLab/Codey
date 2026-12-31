@@ -27,6 +27,9 @@ impl Session {
         timeout_secs: u64,
     ) -> Res<Value> {
         let sub_stop = self.stop.child_token();
+        if !spec.task_id.is_empty() {
+            self.link_task_subagent(&spec.task_id, &sub_id, &spec.name)?;
+        }
         {
             let mut active = self.s.subagent_cancels.lock().unwrap();
             if active.contains_key(&sub_id) {
@@ -86,6 +89,19 @@ impl Session {
 
         let provider = field(&sub_account, "provider").to_owned();
         let model = field(&sub_account, "model").to_owned();
+        let mut worktree_dest: Option<PathBuf> = None;
+        if isolation == "worktree" {
+            let dest = self.s.home.join("worktrees").join(&sub_id);
+            if let Err(error) = workspace::worktree_create(&self.root, &dest).await {
+                self.emit(json!({
+                    "event": "subagent_end", "id": sub_id, "ok": false, "status": "error",
+                    "ms": started.elapsed().as_millis(), "rounds": 0, "tools": 0, "summary": error
+                }));
+                return Err(error);
+            }
+            worktree_dest = Some(dest);
+        }
+        let run_root = worktree_dest.clone().unwrap_or_else(|| self.root.clone());
 
         let log_buf = Arc::new(Mutex::new(initial_transcript));
         let child = Arc::new(Session {
@@ -98,7 +114,8 @@ impl Session {
             s: self.s.clone(),
             tx: self.tx.clone(),
             stop: sub_stop.clone(),
-            root: self.root.clone(),
+            root: run_root.clone(),
+            root_override: worktree_dest.is_some(),
             mode: sub_mode,
 
             max_tools,
@@ -449,7 +466,7 @@ impl Session {
         let can_resume = matches!(
             status,
             "budget_reached" | "truncated" | "timeout" | "no_progress"
-        );
+        ) && isolation != "worktree";
         let ok = status == "ok";
         let sub_usage = child.total_usage.lock().unwrap().clone();
         let sub_cost = *child.total_cost.lock().unwrap();
@@ -473,6 +490,41 @@ impl Session {
             None
         };
 
+        // Capture the isolated worktree diff before removing the worktree.
+        let mut worktree_meta = Value::Null;
+        if let Some(dest) = &worktree_dest {
+            match workspace::worktree_capture(dest, 512 * 1024).await {
+                Ok(capture) => {
+                    let diff = field(&capture, "diff");
+                    let artifact = if !diff.is_empty() {
+                        artifacts::save_text(
+                            &self.s.db,
+                            &self.s.home,
+                            &self.thread,
+                            &sub_id,
+                            &format!("Subagent {} worktree diff", spec.name),
+                            "patch",
+                            diff,
+                        )
+                        .ok()
+                        .and_then(|m| m["id"].as_str().map(str::to_owned))
+                    } else {
+                        None
+                    };
+                    worktree_meta = json!({
+                        "artifactId": artifact,
+                        "files": capture["files"],
+                        "bytes": capture["bytes"],
+                        "truncated": capture["truncated"],
+                    });
+                }
+                Err(error) => worktree_meta = json!({"error": error}),
+            }
+            if let Err(error) = workspace::worktree_remove(&self.root, dest).await {
+                worktree_meta["cleanupError"] = json!(error);
+            }
+        }
+
         // Persist full resumable record for the Subagent Audit Panel
         let edits = prior_edits.saturating_add(u64::from(child.edits_made.load(Ordering::Relaxed)));
         let run_record = json!({
@@ -480,6 +532,8 @@ impl Session {
             "threadId": self.thread,
             "projectId": self.project,
             "root": self.root,
+            "taskId": spec.task_id,
+            "worktree": worktree_meta,
             "choice": {"account":sub_account["id"],"model":model,"effort":sub_account["effort"]},
             "instructions": spec.prompt,
             "agent": spec.id,
@@ -520,8 +574,12 @@ impl Session {
             "usage": usage_json,
             "artifactId": artifact_id,
             "editsMade": edits,
+            "worktree": worktree_meta,
             "summary": clip(&final_text, 4000),
         }));
+        if !spec.task_id.is_empty() {
+            let _ = self.finish_task_subagent(&spec.task_id, &sub_id, status, &final_text, ok);
+        }
 
         if can_resume {
             persisted?;
@@ -533,6 +591,8 @@ impl Session {
             "id": sub_id,
             "agent": spec.id,
             "role": role,
+            "taskId": spec.task_id,
+            "worktree": worktree_meta,
             "model": model_label,
             "readOnly": sub_mode == 1,
             "isolation": isolation,
@@ -562,6 +622,35 @@ impl Session {
         if created.len() >= 24 {
             return Err("Subagent limit reached.".into());
         }
+        let account_id = field(args, "account").trim();
+        let model = field(args, "model").trim();
+        let effort = field(args, "effort").trim();
+        let choice = if account_id.is_empty() && model.is_empty() && effort.is_empty() {
+            Value::Null
+        } else {
+            if account_id.is_empty() {
+                return Err("Provide account when selecting a subagent model.".into());
+            }
+            let account = self.s.db.get_in(&self.scope, "accounts", account_id)?;
+            let selected_model = if model.is_empty() {
+                field(&account, "model").to_owned()
+            } else {
+                model.to_owned()
+            };
+            if selected_model.is_empty() {
+                return Err("Select a model for the subagent.".into());
+            }
+            let mut choice = json!({"account":account_id,"model":selected_model});
+            if !effort.is_empty() {
+                choice["effort"] = json!(effort);
+            }
+            selected_account(&choice, |id| self.s.db.get_in(&self.scope, "accounts", id))?;
+            choice
+        };
+        let task_id = field(args, "task_id").trim().to_owned();
+        if !task_id.is_empty() {
+            self.check_task(&task_id)?;
+        }
         let key = id();
         created.insert(
             key.clone(),
@@ -571,11 +660,14 @@ impl Session {
                 role: "Subagent".into(),
                 prompt: String::new(),
                 can_write,
-                choice: Value::Null,
+                choice,
+                task_id,
             },
         );
         self.emit(json!({"event":"subagent_created","id":key,"name":name,"readOnly":!can_write}));
-        Ok(json!({"id":key,"name":name,"readOnly":!can_write}))
+        Ok(
+            json!({"id":key,"name":name,"readOnly":!can_write,"taskId":if created[&key].task_id.is_empty(){Value::Null}else{json!(created[&key].task_id)}}),
+        )
     }
 
     pub(super) async fn run_subagent(&self, args: &Value, tool: &str) -> Res<Value> {
@@ -585,13 +677,18 @@ impl Session {
         if prompt.is_empty() {
             return Err("Missing task for subagent.".into());
         }
-        let spec = self
+        let mut spec = self
             .created
             .lock()
             .unwrap()
             .get(agent_id)
             .cloned()
             .ok_or("Call create_subagent first and use its returned id.")?;
+        let task_override = field(args, "task_id").trim();
+        if !task_override.is_empty() {
+            self.check_task(task_override)?;
+            spec.task_id = task_override.to_owned();
+        }
         self.current_config_for(tool)?;
         let enabled = tool_enabled(&self.config, tool);
         if !reserve_subagent(&self.subagents_used, self.depth, enabled) {
@@ -601,6 +698,7 @@ impl Session {
         let isolation = match field(args, "isolation") {
             "read_only" => "read_only",
             "staging" => "staging",
+            "worktree" => "worktree",
             _ if spec.can_write && self.mode == 2 => "approval",
             _ => "read_only",
         };
@@ -609,6 +707,9 @@ impl Session {
         } else {
             1
         };
+        if isolation == "worktree" && sub_mode != 2 {
+            return Err("Worktree isolation requires a writable subagent in Agent mode.".into());
+        }
         let max_rounds = args["max_rounds"].as_u64().unwrap_or(16).clamp(1, 60) as u16;
         let max_tools = args["max_tools"].as_u64().unwrap_or(120).clamp(1, 300) as u16;
         let timeout_secs = args["timeout_secs"].as_u64().unwrap_or(240).clamp(15, 900);
@@ -654,6 +755,11 @@ impl Session {
             );
         }
         let mut history = saved["history"].as_array().cloned().unwrap_or_default();
+        if field(&saved, "isolation") == "worktree" {
+            return Err(
+                "Worktree-isolated runs cannot be resumed; use the saved diff artifact.".into(),
+            );
+        }
         if history.is_empty() {
             return Err("This subagent has no saved state to resume.".into());
         }
@@ -674,6 +780,7 @@ impl Session {
             prompt: field(&saved, "instructions").into(),
             can_write: saved["readOnly"] == false && saved["choice"].is_object(),
             choice: saved["choice"].clone(),
+            task_id: field(&saved, "taskId").into(),
         };
         let extra_rounds = args["extra_rounds"].as_u64().unwrap_or(12).clamp(1, 60) as u16;
         let extra_tools = args["extra_tools"].as_u64().unwrap_or(80).clamp(1, 300) as u16;
@@ -832,6 +939,7 @@ impl Session {
                 prompt: format!("{instructions} {access}"),
                 can_write: writable,
                 choice: choice.clone(),
+                task_id: String::new(),
             };
             let update = |status: &str| {
                 if !self.orchestrator.is_empty() {

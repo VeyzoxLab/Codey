@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Add `git_branch` and `git_commit` tools, worktree isolation for writable subagents (diff saved as an artifact), and undo-journal checkpoints for files changed by shell commands.
+- Support MCP 2026-07-28 Multi Round-Trip Requests (`input_required`/`inputRequests`/`inputResponses`/`requestState`) with an interactive input dialog, `prompts/get`, deferred tool discovery for large MCP catalogs, and a refresh/reconnect action.
+- Allow per-subagent account/model/effort, link project tasks for handoff, and surface subagent results on the shared task board.
+- Use macOS Keychain or Linux `secret-tool` for API keys on non-Windows platforms, and wrap workspace shells in bubblewrap (Linux) or Seatbelt (macOS) when available.
+- Improve token accounting (Unicode-aware, images/tool schemas), retry HTTP 429 with `Retry-After`, add fallback account/model, per-chat and per-project cumulative budgets, configurable auto-fix attempts, and Vite vendor chunk splitting.
+- Add GitHub/Linear write actions (create pull request, comment, update issue) that always require approval, plus persisted Always-allow rules for local commands and file paths managed in Settings.
+- Show daily/per-chat usage and estimated-call counts in Monitor, and round-trip the new agent settings in JSON backups.
+
 ## 0.4.2.1
 
 - Bump the application release version to `0.4.2.1` (`VERSION` file); Windows file version and MSIX package version `1.4.2.1`, while Cargo keeps the SemVer base `0.4.2`.

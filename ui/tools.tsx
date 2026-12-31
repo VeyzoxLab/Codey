@@ -1,4 +1,4 @@
-import { type ComponentType, useEffect, useRef, useState } from 'react'
+import { type ComponentType, type FormEvent, useEffect, useRef, useState } from 'react'
 import { Diff } from './panels'
 import { ThinkingSettings } from './thinking'
 import { Bot as Mascot } from './mascot'
@@ -51,6 +51,8 @@ const getFileTools = () => ({
   search_files: tr('Search in folder', 'Tìm trong thư mục'),
   git_status: tr('View Git status', 'Xem trạng thái Git'),
   git_diff: tr('View Git diff', 'Xem thay đổi Git'),
+  git_branch: tr('Create Git branch', 'Tạo nhánh Git'),
+  git_commit: tr('Commit workspace changes', 'Commit thay đổi workspace'),
   edit_file: tr('Edit part of a file', 'Sửa một phần tệp'),
   write_file: tr('Write full file', 'Ghi toàn bộ tệp'),
   verify_changes: tr('Run verification command', 'Chạy lệnh kiểm chứng'),
@@ -607,6 +609,29 @@ export function Settings({ initial }: { initial?: string }) {
         notifyOnComplete,
         soundOnApproval,
         notifyOnApproval,
+        approvalPolicy: cfg.approvalPolicy || 'auto_review',
+        contextWindow: cfg.contextWindow ?? 0,
+        contextCompactPercent: cfg.contextCompactPercent ?? 80,
+        verifyTimeoutSecs: cfg.verifyTimeoutSecs ?? 180,
+        verifyAutoFixAttempts: cfg.verifyAutoFixAttempts ?? 2,
+        sessionTokenBudget: cfg.sessionTokenBudget ?? 0,
+        sessionCostBudgetUsd: cfg.sessionCostBudgetUsd ?? 0,
+        sessionTimeBudgetSecs: cfg.sessionTimeBudgetSecs ?? 0,
+        chatTokenBudget: cfg.chatTokenBudget ?? 0,
+        chatCostBudgetUsd: cfg.chatCostBudgetUsd ?? 0,
+        projectTokenBudget: cfg.projectTokenBudget ?? 0,
+        projectCostBudgetUsd: cfg.projectCostBudgetUsd ?? 0,
+        rateLimitRpm: cfg.rateLimitRpm ?? 0,
+        agentRounds: cfg.agentRounds ?? 120,
+        agentTools: cfg.agentTools ?? 400,
+        verificationLoop: cfg.verificationLoop !== false,
+        defaultGraphify: cfg.defaultGraphify !== false,
+        lspEnabled: cfg.lspEnabled === true,
+        lspTimeoutMs: cfg.lspTimeoutMs ?? 4000,
+        mcpDeferredTools: cfg.mcpDeferredTools || 'auto',
+        mcpToolLimit: cfg.mcpToolLimit ?? 32,
+        fallbackAccount: cfg.fallbackAccount || '',
+        fallbackModel: cfg.fallbackModel || '',
       },
     }
     const url = URL.createObjectURL(
@@ -710,14 +735,79 @@ export function Settings({ initial }: { initial?: string }) {
           'expandToolLogs',
           'autoPanel',
           'notifyOnComplete',
+          'soundOnApproval',
+          'notifyOnApproval',
+          'approvalPolicy',
+          'contextWindow',
+          'contextCompactPercent',
+          'verifyTimeoutSecs',
+          'verifyAutoFixAttempts',
+          'sessionTokenBudget',
+          'sessionCostBudgetUsd',
+          'sessionTimeBudgetSecs',
+          'chatTokenBudget',
+          'chatCostBudgetUsd',
+          'projectTokenBudget',
+          'projectCostBudgetUsd',
+          'rateLimitRpm',
+          'agentRounds',
+          'agentTools',
+          'verificationLoop',
+          'defaultGraphify',
+          'lspEnabled',
+          'lspTimeoutMs',
+          'mcpDeferredTools',
+          'mcpToolLimit',
+          'fallbackAccount',
+          'fallbackModel',
+        ]
+        const numeric: Record<string, [number, number]> = {
+          contextWindow: [0, 4_000_000],
+          contextCompactPercent: [50, 95],
+          verifyTimeoutSecs: [15, 600],
+          verifyAutoFixAttempts: [0, 5],
+          sessionTokenBudget: [0, 1e12],
+          sessionCostBudgetUsd: [0, 1e6],
+          sessionTimeBudgetSecs: [0, 86_400],
+          chatTokenBudget: [0, 1e12],
+          chatCostBudgetUsd: [0, 1e6],
+          projectTokenBudget: [0, 1e12],
+          projectCostBudgetUsd: [0, 1e6],
+          rateLimitRpm: [0, 600],
+          agentRounds: [1, 200],
+          agentTools: [32, 1000],
+          lspTimeoutMs: [500, 15000],
+          mcpToolLimit: [1, 512],
+        }
+        const booleans = [
+          'autoPanel',
+          'notifyOnComplete',
+          'expandToolLogs',
+          'soundOnApproval',
+          'notifyOnApproval',
+          'verificationLoop',
+          'defaultGraphify',
+          'lspEnabled',
         ]
         const patch: EventData = {}
         for (const k of allow) {
           const v = parsed.settings[k]
-          if (['autoPanel', 'notifyOnComplete', 'expandToolLogs'].includes(k)) {
+          if (numeric[k]) {
+            if (
+              typeof v === 'number' &&
+              Number.isFinite(v) &&
+              v >= numeric[k][0] &&
+              v <= numeric[k][1]
+            )
+              patch[k] = v
+          } else if (booleans.includes(k)) {
             if (typeof v === 'boolean') patch[k] = v
           } else if (k === 'uiLanguage') {
             if (v === 'en' || v === 'vi') patch[k] = v
+          } else if (k === 'approvalPolicy') {
+            if (['ask', 'auto_review', 'turbo'].includes(v)) patch[k] = v
+          } else if (k === 'mcpDeferredTools') {
+            if (['auto', 'always', 'never'].includes(v)) patch[k] = v
           } else if (typeof v === 'string' && (k !== 'defaultMode' || Object.hasOwn(modes, v))) {
             patch[k] = v.slice(0, k === 'instructions' ? 6000 : 32)
           }
@@ -1156,6 +1246,230 @@ export function Settings({ initial }: { initial?: string }) {
                 onChange={(e) => void apply({ contextWindow: Number(e.target.value) || 0 })}
               />
             </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>{tr('Auto-compact threshold (%)', 'Ngưỡng tự nén ngữ cảnh (%)')}</strong>
+              </div>
+              <input
+                type="number"
+                min={50}
+                max={95}
+                step={1}
+                style={{ width: 70 }}
+                aria-label={tr('Auto-compact threshold', 'Ngưỡng tự nén')}
+                value={cfg.contextCompactPercent ?? 80}
+                onChange={(e) =>
+                  void apply({
+                    contextCompactPercent: Math.max(50, Math.min(95, Number(e.target.value) || 80)),
+                  })
+                }
+              />
+            </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>{tr('Verify command timeout (s)', 'Thời gian chờ lệnh kiểm chứng (giây)')}</strong>
+              </div>
+              <input
+                type="number"
+                min={15}
+                max={600}
+                step={15}
+                style={{ width: 78 }}
+                aria-label={tr('Verify timeout seconds', 'Thời gian chờ kiểm chứng')}
+                value={cfg.verifyTimeoutSecs ?? 180}
+                onChange={(e) =>
+                  void apply({
+                    verifyTimeoutSecs: Math.max(15, Math.min(600, Number(e.target.value) || 180)),
+                  })
+                }
+              />
+            </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>{tr('Auto-fix attempts after verify fails', 'Số lần tự sửa sau khi kiểm chứng lỗi')}</strong>
+              </div>
+              <input
+                type="number"
+                min={0}
+                max={5}
+                step={1}
+                style={{ width: 70 }}
+                aria-label={tr('Auto-fix attempts', 'Số lần tự sửa')}
+                value={cfg.verifyAutoFixAttempts ?? 2}
+                onChange={(e) =>
+                  void apply({
+                    verifyAutoFixAttempts: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
+                  })
+                }
+              />
+            </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>
+                  {tr(
+                    'Per-chat cumulative budget (0 = unlimited)',
+                    'Ngân sách cộng dồn theo chat (0 = không giới hạn)',
+                  )}
+                </strong>
+              </div>
+              <div className="actions">
+                <input
+                  type="number"
+                  min={0}
+                  step={5000}
+                  style={{ width: 92 }}
+                  aria-label={tr('Chat token budget', 'Ngân sách token theo chat')}
+                  title={tr('Total tokens per chat', 'Tổng token cho một chat')}
+                  value={cfg.chatTokenBudget ?? 0}
+                  onChange={(e) => void apply({ chatTokenBudget: Number(e.target.value) || 0 })}
+                />
+                <input
+                  type="number"
+                  min={0}
+                  step={0.25}
+                  style={{ width: 70 }}
+                  aria-label={tr('Chat USD budget', 'Ngân sách USD theo chat')}
+                  title={tr('Total USD per chat', 'Tổng USD cho một chat')}
+                  value={cfg.chatCostBudgetUsd ?? 0}
+                  onChange={(e) => void apply({ chatCostBudgetUsd: Number(e.target.value) || 0 })}
+                />
+              </div>
+            </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>
+                  {tr(
+                    'Per-project cumulative budget (0 = unlimited)',
+                    'Ngân sách cộng dồn theo dự án (0 = không giới hạn)',
+                  )}
+                </strong>
+              </div>
+              <div className="actions">
+                <input
+                  type="number"
+                  min={0}
+                  step={5000}
+                  style={{ width: 92 }}
+                  aria-label={tr('Project token budget', 'Ngân sách token theo dự án')}
+                  title={tr('Total tokens per project', 'Tổng token cho một dự án')}
+                  value={cfg.projectTokenBudget ?? 0}
+                  onChange={(e) => void apply({ projectTokenBudget: Number(e.target.value) || 0 })}
+                />
+                <input
+                  type="number"
+                  min={0}
+                  step={0.25}
+                  style={{ width: 70 }}
+                  aria-label={tr('Project USD budget', 'Ngân sách USD theo dự án')}
+                  title={tr('Total USD per project', 'Tổng USD cho một dự án')}
+                  value={cfg.projectCostBudgetUsd ?? 0}
+                  onChange={(e) => void apply({ projectCostBudgetUsd: Number(e.target.value) || 0 })}
+                />
+              </div>
+            </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>{tr('MCP tool discovery', 'Khám phá công cụ MCP')}</strong>
+                <small>
+                  {tr(
+                    'Large MCP catalogs are deferred behind search/call helpers to save context. Auto defers above the limit.',
+                    'Danh mục MCP lớn được ẩn sau công cụ tìm/gọi để tiết kiệm ngữ cảnh. Chế độ Tự động áp dụng khi vượt giới hạn.',
+                  )}
+                </small>
+              </div>
+              <div className="actions">
+                <select
+                  aria-label={tr('MCP tool discovery mode', 'Chế độ khám phá công cụ MCP')}
+                  value={cfg.mcpDeferredTools === true ? 'auto' : (cfg.mcpDeferredTools || 'auto')}
+                  onChange={(e) => void apply({ mcpDeferredTools: e.target.value })}
+                >
+                  <option value="auto">{tr('Auto', 'Tự động')}</option>
+                  <option value="always">{tr('Always defer', 'Luôn ẩn')}</option>
+                  <option value="never">{tr('Never defer', 'Không ẩn')}</option>
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={512}
+                  style={{ width: 70 }}
+                  aria-label={tr('MCP deferred tool limit', 'Giới hạn công cụ MCP')}
+                  value={cfg.mcpToolLimit ?? 32}
+                  onChange={(e) =>
+                    void apply({
+                      mcpToolLimit: Math.max(1, Math.min(512, Number(e.target.value) || 32)),
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>{tr('Fallback model on rate limit', 'Mô hình dự phòng khi bị giới hạn')}</strong>
+                <small>
+                  {tr(
+                    'Switch account/model once when the primary provider returns 429 or quota errors.',
+                    'Chuyển tài khoản/mô hình một lần khi nhà cung cấp chính trả 429 hoặc hết hạn mức.',
+                  )}
+                </small>
+              </div>
+              <div className="actions">
+                <select
+                  aria-label={tr('Fallback account', 'Tài khoản dự phòng')}
+                  value={cfg.fallbackAccount || ''}
+                  onChange={(e) => void apply({ fallbackAccount: e.target.value })}
+                >
+                  <option value="">{tr('None', 'Không dùng')}</option>
+                  {data.accounts.map((a: Row) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name || `${a.provider} · ${a.model || ''}`}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label={tr('Fallback model', 'Mô hình dự phòng')}
+                  placeholder={tr('Account default', 'Mặc định của tài khoản')}
+                  value={cfg.fallbackModel || ''}
+                  onChange={(e) => void apply({ fallbackModel: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="setting-row">
+              <div className="stack grow">
+                <strong>{tr('Saved allow rules', 'Quy tắc luôn cho phép')}</strong>
+                <small>
+                  {tr(
+                    'Local commands and file paths you marked Always allow. External app writes and MCP still require approval.',
+                    'Lệnh cục bộ và đường dẫn tệp bạn đã chọn Luôn cho phép. Ghi ứng dụng ngoài và MCP vẫn cần duyệt.',
+                  )}
+                </small>
+              </div>
+            </div>
+            {Array.isArray(cfg.approvalRules) && cfg.approvalRules.length ? (
+              cfg.approvalRules.map((rule: Row, index: number) => (
+                <div className="setting-row" key={rule.tool + ':' + rule.match}>
+                  <div className="stack grow">
+                    <code>{rule.tool}</code>
+                    <small>{rule.match}</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon"
+                    title={tr('Remove rule', 'Xóa quy tắc')}
+                    onClick={() =>
+                      void apply({
+                        approvalRules: cfg.approvalRules.filter((_: Row, i: number) => i !== index),
+                      })
+                    }
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))
+            ) : (
+              <div className="setting-row">
+                <small className="muted">{tr('No saved rules yet.', 'Chưa có quy tắc nào.')}</small>
+              </div>
+            )}
             <div className="setting-row">
               <div className="stack grow">
                 <strong>
@@ -1637,6 +1951,132 @@ export function Settings({ initial }: { initial?: string }) {
     </div>
   )
 }
+export function InputRequest({
+  ev,
+  answer,
+  cancel,
+}: {
+  ev: EventData
+  answer: (value: EventData) => void
+  cancel: () => void
+}) {
+  const requests = (ev.requests || {}) as Record<string, Row>
+  const keys = Object.keys(requests)
+  const [values, setValues] = useState<Record<string, any>>(() =>
+    Object.fromEntries(
+      keys.map((key) => {
+        const schema = requests[key]?.schema || {}
+        return [key, schema.type === 'boolean' ? false : (schema.default ?? '')]
+      }),
+    ),
+  )
+  const [error, setError] = useState('')
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    const out: EventData = {}
+    for (const key of keys) {
+      const schema = requests[key]?.schema || {}
+      const raw = values[key]
+      if (schema.type === 'boolean') out[key] = raw === true
+      else if (schema.type === 'integer' || schema.type === 'number') {
+        if (raw === '' || raw === null || raw === undefined) {
+          setError(tr('Fill in every requested value.', 'Hãy nhập đủ các giá trị được yêu cầu.'))
+          return
+        }
+        const n = Number(raw)
+        if (!Number.isFinite(n) || (schema.type === 'integer' && !Number.isInteger(n))) {
+          setError(tr('Enter a valid number.', 'Hãy nhập số hợp lệ.'))
+          return
+        }
+        out[key] = n
+      } else if (Array.isArray(schema.enum) && schema.enum.length) {
+        if (!schema.enum.includes(raw)) {
+          setError(tr('Choose one of the listed values.', 'Hãy chọn một giá trị trong danh sách.'))
+          return
+        }
+        out[key] = raw
+      } else if (schema.type === 'object' || schema.type === 'array') {
+        try {
+          out[key] = JSON.parse(String(raw || ''))
+        } catch {
+          setError(tr('Enter valid JSON for this field.', 'Hãy nhập JSON hợp lệ cho trường này.'))
+          return
+        }
+      } else out[key] = String(raw ?? '')
+    }
+    setError('')
+    answer(out)
+  }
+  return (
+    <dialog open className="approval-dock input-request" aria-label={tr('Input required', 'Cần thêm thông tin')}>
+      <form onSubmit={submit}>
+        <div className="approval-head">
+          <Mascot mini state="review" />
+          <strong className="ellipsis">
+            {ev.name} · {tr('Input required', 'Cần thêm thông tin')}
+          </strong>
+          <div className="grow" />
+          <button type="button" className="icon" title={tr('Cancel', 'Hủy')} onClick={cancel}>
+            <X size={15} />
+          </button>
+        </div>
+        <div className="approval-body log">
+          {keys.map((key) => {
+            const request = requests[key] || {}
+            const schema = request.schema || {}
+            const label = request.message || key
+            const value = values[key]
+            const update = (next: any) => setValues((prev) => ({ ...prev, [key]: next }))
+            return (
+              <label key={key} className={schema.type === 'boolean' ? 'check-row' : 'stack'}>
+                <strong>{label}</strong>
+                {schema.type === 'boolean' ? (
+                  <input
+                    type="checkbox"
+                    checked={value === true}
+                    onChange={(e) => update(e.target.checked)}
+                  />
+                ) : Array.isArray(schema.enum) && schema.enum.length ? (
+                  <select value={value} onChange={(e) => update(e.target.value)}>
+                    {schema.enum.map((option: any) => (
+                      <option key={String(option)} value={option}>
+                        {String(option)}
+                      </option>
+                    ))}
+                  </select>
+                ) : schema.type === 'object' || schema.type === 'array' ? (
+                  <textarea
+                    rows={4}
+                    value={value}
+                    placeholder={tr('JSON value', 'Giá trị JSON')}
+                    onChange={(e) => update(e.target.value)}
+                  />
+                ) : (
+                  <input
+                    type={schema.type === 'integer' || schema.type === 'number' ? 'number' : 'text'}
+                    value={value ?? ''}
+                    onChange={(e) => update(e.target.value)}
+                  />
+                )}
+                {request.description && <small>{request.description}</small>}
+              </label>
+            )
+          })}
+          {error && <div className="error">{error}</div>}
+        </div>
+        <div className="approval-foot">
+          <button type="button" className="subtle" disabled={ev.answering} onClick={cancel}>
+            {tr('Cancel', 'Hủy')}
+          </button>
+          <div className="grow" />
+          <button type="submit" className="primary" disabled={ev.answering}>
+            {tr('Send answers', 'Gửi câu trả lời')}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  )
+}
 export function Approval({
   ev,
   answer,
@@ -1646,7 +2086,7 @@ export function Approval({
   answer: (v: boolean) => void
   defer: () => void
 }) {
-  const { job, current, data } = useApp()
+  const { job, current, data, toast, put } = useApp()
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !document.querySelector('dialog[open]:not(.approval-dock)')) {
@@ -1666,6 +2106,13 @@ export function Approval({
     ['run_command', 'verify_changes', 'start_background_job'].includes(ev.name) &&
     (ev.args?.network === true || !!ev.args?.sdk_path)
   const isBudgetExt = ev.name === 'extend_budget'
+  const rulePattern =
+    !isBudgetExt && ['run_command', 'verify_changes'].includes(ev.name)
+      ? String(ev.args?.command || '').trim()
+      : ['write_file', 'edit_file'].includes(ev.name)
+        ? String(ev.args?.path || '').replace(/\\/g, '/')
+        : ''
+  const canAlways = !!rulePattern && !extra && !isBudgetExt
   const title = isBudgetExt
     ? tr('Grant extra budget?', 'Cấp thêm ngân sách?')
     : tr('Approve action', 'Duyệt thao tác')
@@ -1773,6 +2220,26 @@ export function Approval({
         >
           {isBudgetExt ? tr('Stop & Save checkpoint', 'Dừng & Lưu checkpoint') : tr('Deny', 'Từ chối')}
         </button>
+        {canAlways && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={ev.answering}
+            title={tr('Always allow: ', 'Luôn cho phép: ') + rulePattern}
+            onClick={async () => {
+              try {
+                const updated = await rpc('allow_rule', { tool: ev.name, match: rulePattern })
+                put('settings', updated)
+                toast(tr('Saved allow rule', 'Đã lưu quy tắc cho phép'))
+                answer(true)
+              } catch (e) {
+                toast(message(e))
+              }
+            }}
+          >
+            {tr('Always allow', 'Luôn cho phép')}
+          </button>
+        )}
         <button type="button" className="primary" disabled={ev.answering} onClick={() => answer(true)}>
           {isBudgetExt
             ? tr('Grant +50% budget', 'Cấp thêm +50% ngân sách')

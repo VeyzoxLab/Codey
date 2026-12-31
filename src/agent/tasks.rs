@@ -223,6 +223,67 @@ impl Session {
             .filter(|t| field(t, "projectId") == self.project)
             .collect())
     }
+    pub(super) fn check_task(&self, task_id: &str) -> Res<()> {
+        let item = self.s.db.get_in(&self.scope, self.task_kind(), task_id)?;
+        if field(&item, "projectId") != self.project {
+            return Err("Task not found in this project.".into());
+        }
+        Ok(())
+    }
+    pub(super) fn link_task_subagent(
+        &self,
+        task_id: &str,
+        agent_id: &str,
+        agent_name: &str,
+    ) -> Res<Value> {
+        if task_id.is_empty() {
+            return Ok(Value::Null);
+        }
+        self.check_task(task_id)?;
+        let kind = self.task_kind();
+        let mut item = self.s.db.get_in(&self.scope, kind, task_id)?;
+        item["subagent"] = json!({
+            "id": agent_id,
+            "name": agent_name,
+            "status": "running",
+            "startedAt": chrono::Utc::now().timestamp_millis(),
+        });
+        item["subagentRun"] = json!(agent_id);
+        item["status"] = json!("doing");
+        item["done"] = json!(false);
+        let saved = self.s.db.save_in(&self.scope, kind, item)?;
+        self.emit(json!({"event": "task", "scope": self.scope, "item": saved}));
+        Ok(saved)
+    }
+    pub(super) fn finish_task_subagent(
+        &self,
+        task_id: &str,
+        agent_id: &str,
+        status: &str,
+        summary: &str,
+        ok: bool,
+    ) -> Res<Value> {
+        if task_id.is_empty() {
+            return Ok(Value::Null);
+        }
+        self.check_task(task_id)?;
+        let kind = self.task_kind();
+        let mut item = self.s.db.get_in(&self.scope, kind, task_id)?;
+        if field(&item["subagent"], "id") == agent_id {
+            item["subagent"]["status"] = json!(status);
+            item["subagent"]["finishedAt"] = json!(chrono::Utc::now().timestamp_millis());
+            item["subagent"]["summary"] = json!(clip(summary, 500));
+        }
+        item["subagentResult"] = json!({
+            "runId": agent_id,
+            "ok": ok,
+            "status": status,
+            "summary": clip(summary, 800),
+        });
+        let saved = self.s.db.save_in(&self.scope, kind, item)?;
+        self.emit(json!({"event": "task", "scope": self.scope, "item": saved}));
+        Ok(saved)
+    }
     pub(super) fn task(&self, name: &str, args: &Value) -> Res<Value> {
         if name == "list_tasks" {
             let all = self.tasks()?;

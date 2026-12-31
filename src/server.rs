@@ -25,6 +25,7 @@ pub struct App {
     pub signin: tokio::sync::Mutex<()>,
     pub catalogs: catalog::Catalogs,
     pub approvals: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    pub inputs: Mutex<HashMap<String, oneshot::Sender<Option<Value>>>>,
     pub subagent_cancels: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
     pub browser: browser::BrowserPool,
     pub hook: hooks::PreToolUse,
@@ -112,6 +113,7 @@ pub async fn serve(home: PathBuf, port: u16) -> Res<String> {
             .build()
             .map_err(err)?,
         approvals: Mutex::default(),
+        inputs: Mutex::default(),
         subagent_cancels: Mutex::default(),
         browser: browser::BrowserPool::default(),
         hook: hooks::PreToolUse::load(),
@@ -484,20 +486,95 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
                 let found = mcp::discover(&s.client, &item, &bearer).await?;
                 item["tools"] = found["tools"].clone();
                 item["resources"] = found["resources"].clone();
-                if found["prompts"]
-                    .as_array()
-                    .is_some_and(|prompts| !prompts.is_empty())
-                {
-                    item["prompts"] = found["prompts"].clone();
-                }
+                item["prompts"] = found["prompts"].clone();
             } else {
                 apps::issues(&s.client, &item, &secret).await?;
             }
             s.db.save("apps", item)
         }
+        "refresh_app" => {
+            let id = if !key.is_empty() {
+                key.to_owned()
+            } else {
+                field(data, "id").to_owned()
+            };
+            let mut item = s.db.get("apps", &id)?;
+            if !matches!(field(&item, "type"), "mcp" | "stdio") {
+                return Err("Refresh is only supported for MCP connections.".into());
+            }
+            let secret = s.db.key("apps", &id).unwrap_or_default();
+            let (bearer, updated) = mcp::fresh_credential(&s.client, &item, &secret).await?;
+            if let Some(new_secret) = updated {
+                let _ = s.db.update_key("apps", &id, &new_secret);
+            }
+            let found = mcp::discover(&s.client, &item, &bearer).await?;
+            item["tools"] = found["tools"].clone();
+            item["resources"] = found["resources"].clone();
+            item["prompts"] = found["prompts"].clone();
+            s.db.save("apps", item)
+        }
         "issues" => {
             let app = s.db.get("apps", key)?;
             apps::issues(&s.client, &app, &s.db.key("apps", key)?).await
+        }
+        "input_response" => {
+            let value = &req["value"];
+            if req["cancel"] == true {
+                if let Some(channel) = s.inputs.lock().unwrap().remove(key) {
+                    let _ = channel.send(None);
+                }
+                return Ok(json!({"cancelled":true}));
+            }
+            if !value.is_object() || value.to_string().len() > 256 * 1024 {
+                return Err("MCP input answers must be a bounded object.".into());
+            }
+            let channel = s
+                .inputs
+                .lock()
+                .unwrap()
+                .remove(key)
+                .ok_or("Request expired")?;
+            channel
+                .send(Some(value.clone()))
+                .map_err(|_| "Session ended")?;
+            Ok(json!(true))
+        }
+        "allow_rule" => {
+            let tool = field(&req, "tool").trim();
+            let pattern = field(&req, "match").trim();
+            if !harness::valid_rule(tool, pattern) {
+                return Err("Choose an eligible local tool and a bounded match pattern.".into());
+            }
+            let mut config = s.config();
+            let mut rules = config["approvalRules"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if !rules
+                .iter()
+                .any(|rule| field(rule, "tool") == tool && field(rule, "match") == pattern)
+            {
+                if rules.len() >= 100 {
+                    return Err("Too many saved approval rules. Remove one first.".into());
+                }
+                rules.push(json!({"tool":tool,"match":pattern}));
+            }
+            config["approvalRules"] = json!(rules);
+            s.db.save("settings", config)
+        }
+        "remove_rule" => {
+            let tool = field(&req, "tool").trim();
+            let pattern = field(&req, "match").trim();
+            let mut config = s.config();
+            let rules: Vec<Value> = config["approvalRules"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|rule| !(field(rule, "tool") == tool && field(rule, "match") == pattern))
+                .collect();
+            config["approvalRules"] = json!(rules);
+            s.db.save("settings", config)
         }
         "approve" => {
             let channel = s

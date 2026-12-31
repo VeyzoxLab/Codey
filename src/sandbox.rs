@@ -15,8 +15,124 @@ pub fn spawn(
     root: Option<&Path>,
     interactive: bool,
 ) -> io::Result<Child> {
+    posix_spawn(exe, args, root, interactive, interactive).spawn()
+}
+
+/// Pure wrapper planner for non-Windows sandboxes so the argument building and
+/// escaping can be unit-tested on every platform.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn wrapper_plan(
+    os: &str,
+    exe: &str,
+    args: &[String],
+    root: Option<&Path>,
+    network: bool,
+) -> Option<(String, Vec<String>)> {
+    match os {
+        "linux" => {
+            let mut out = vec![
+                "--die-with-parent".to_string(),
+                "--new-session".to_string(),
+                "--unshare-pid".to_string(),
+            ];
+            if !network {
+                out.push("--unshare-net".into());
+            }
+            for dir in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run"] {
+                out.push("--ro-bind-try".into());
+                out.push(dir.into());
+                out.push(dir.into());
+            }
+            out.extend([
+                "--proc".into(),
+                "/proc".into(),
+                "--dev".into(),
+                "/dev".into(),
+                "--tmpfs".into(),
+                "/tmp".into(),
+            ]);
+            if let Some(root) = root {
+                let path = root.to_string_lossy().into_owned();
+                out.push("--bind".into());
+                out.push(path.clone());
+                out.push(path.clone());
+                out.push("--chdir".into());
+                out.push(path);
+            } else {
+                out.push("--chdir".into());
+                out.push("/tmp".into());
+            }
+            out.push("--".into());
+            out.push(exe.to_owned());
+            out.extend(args.iter().cloned());
+            Some(("bwrap".into(), out))
+        }
+        "macos" => {
+            let escaped = root
+                .map(|root| {
+                    root.to_string_lossy()
+                        .replace('\\', "\\\\")
+                        .replace('"', "\\\"")
+                })
+                .unwrap_or_default();
+            let mut profile = String::from("(version 1)(allow default)");
+            if !network {
+                profile.push_str("(deny network*)");
+            }
+            profile.push_str(
+                "(deny file-write*)(allow file-write* (literal \"/dev/null\") (subpath \"/tmp\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\")",
+            );
+            if !escaped.is_empty() {
+                profile.push_str(&format!(" (subpath \"{escaped}\")"));
+            }
+            profile.push(')');
+            let mut out = vec!["-p".to_string(), profile, exe.to_owned()];
+            out.extend(args.iter().cloned());
+            Some(("/usr/bin/sandbox-exec".into(), out))
+        }
+        _ => None,
+    }
+}
+
+fn executable_in_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+        .unwrap_or(false)
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn posix_spawn(
+    exe: &str,
+    args: &[&str],
+    root: Option<&Path>,
+    interactive: bool,
+    network: bool,
+) -> tokio::process::Command {
     use std::process::Stdio;
-    let mut cmd = tokio::process::Command::new(exe);
+    let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "other"
+    };
+    let available = match os {
+        "macos" => Path::new("/usr/bin/sandbox-exec").is_file(),
+        "linux" => executable_in_path("bwrap"),
+        _ => false,
+    };
+    let plan = if available && root.is_some() {
+        wrapper_plan(os, exe, &owned, root, network)
+    } else {
+        None
+    };
+    let (program, argv) = match plan {
+        Some((program, argv)) => (program, argv),
+        None => (exe.to_owned(), owned),
+    };
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(argv);
     cmd.env_clear();
     for name in [
         "PATH",
@@ -36,8 +152,7 @@ pub fn spawn(
     if let Some(root) = root {
         cmd.current_dir(root);
     }
-    cmd.args(args)
-        .kill_on_drop(true)
+    cmd.kill_on_drop(true)
         .stdin(if interactive {
             Stdio::piped()
         } else {
@@ -48,8 +163,14 @@ pub fn spawn(
             Stdio::null()
         } else {
             Stdio::piped()
-        })
-        .spawn()
+        });
+    if available {
+        cmd.env(
+            "CODEY_SANDBOX",
+            if os == "macos" { "seatbelt" } else { "bwrap" },
+        );
+    }
+    cmd
 }
 
 /// Only Session::dispatch may turn tool arguments into a one-command grant.
@@ -140,6 +261,59 @@ pub async fn shell(root: &Path, script: &str, access: Access) -> io::Result<Chil
                     &format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::CurrentDirectory = $env:CODEY_WORKSPACE; New-PSDrive -Name Codey -PSProvider FileSystem -Root $env:CODEY_WORKSPACE -ErrorAction Stop | Out-Null; Set-Location -LiteralPath 'Codey:\\' -ErrorAction Stop; if ($PWD.Drive.Name -ne 'Codey') {{ exit 91 }}; {script}")],Some(&root),false,&access)
         }
         #[cfg(not(windows))]
-        {let _=access; spawn("/bin/sh", &["-c", &script], Some(&root),false)}
+        {
+            posix_spawn(
+                "/bin/sh",
+                &["-c", &script],
+                Some(&root),
+                false,
+                access.network,
+            )
+            .spawn()
+        }
     }).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn wrapper_plans_scope_files_and_network() {
+        let args = vec!["-c".to_string(), "echo hi".to_string()];
+        let root = Path::new("/work/app");
+        let (program, argv) = wrapper_plan("linux", "/bin/sh", &args, Some(root), false).unwrap();
+        assert_eq!(program, "bwrap");
+        assert!(argv.contains(&"--unshare-net".into()));
+        assert!(argv.contains(&"--unshare-pid".into()));
+        assert_eq!(argv.first().map(String::as_str), Some("--die-with-parent"));
+        assert_eq!(argv.last().map(String::as_str), Some("echo hi"));
+        let root_text = root.to_string_lossy();
+        assert!(
+            argv.windows(3)
+                .any(|w| w == ["--bind", root_text.as_ref(), root_text.as_ref()])
+        );
+        assert!(argv.windows(2).any(|w| w == ["--dev", "/dev"]));
+        let (_, online) = wrapper_plan("linux", "/bin/sh", &args, Some(root), true).unwrap();
+        assert!(!online.contains(&"--unshare-net".into()));
+
+        let (program, mac) = wrapper_plan(
+            "macos",
+            "/bin/sh",
+            &args,
+            Some(Path::new("/work/a\"b")),
+            false,
+        )
+        .unwrap();
+        assert_eq!(program, "/usr/bin/sandbox-exec");
+        assert_eq!(mac[0], "-p");
+        assert!(mac[1].contains("(deny network*)"));
+        assert!(mac[1].contains("(deny file-write*)"));
+        assert!(mac[1].contains("(subpath \"/work/a\\\"b\")"), "{}", mac[1]);
+        assert_eq!(mac.last().map(String::as_str), Some("echo hi"));
+        let (_, mac_online) = wrapper_plan("macos", "/bin/sh", &args, Some(root), true).unwrap();
+        assert!(!mac_online[1].contains("(deny network*)"));
+        assert!(wrapper_plan("other", "/bin/sh", &args, Some(root), false).is_none());
+    }
 }

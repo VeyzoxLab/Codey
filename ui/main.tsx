@@ -46,7 +46,7 @@ import { Context, Dialog, type BloodEngine, type Popup, useApp } from './state'
 import { setUiLang, tr, uiLocale } from './i18n'
 import { AccountDialog, AppInfo, ConnectDialog } from './connections'
 import { CloudAuthDialog, CloudAvatar } from './cloud'
-import { Guide, Approval, FolderDialog, Settings as SettingsPage } from './tools'
+import { Guide, Approval, InputRequest, FolderDialog, Settings as SettingsPage } from './tools'
 import { TaskPage, TaskDialog, tagColor } from './tasks'
 import { Composer, Thread, Today } from './chat'
 import { ProjectDialog, ProjectList, ProjectChats } from './projects'
@@ -575,6 +575,7 @@ function Application({ initial }: { initial: Data }) {
   const job = runs.jobs.get(jobKey)
   const busy = !!job
   const review = scriptPage || page === 'chat' ? job?.approval : undefined
+  const pendingInput = scriptPage || page === 'chat' ? job?.inputs?.[0] : undefined
   const thread = data.threads.find((t) => t.id === current)
   const projectId =
     page === 'tasks'
@@ -1263,6 +1264,16 @@ function Application({ initial }: { initial: Data }) {
               <div className="scroll" key={page + tag + scope + boardProject}>
                 <View />
               </div>
+              {scriptPage && pendingInput && deferred !== pendingInput.id && (
+                <div className="tools-approval-wrap">
+                  <InputRequest
+                    key={pendingInput.id}
+                    ev={pendingInput}
+                    cancel={() => runs.answerInput(jobKey, pendingInput.id)}
+                    answer={(value) => runs.answerInput(jobKey, pendingInput.id, value)}
+                  />
+                </div>
+              )}
               {scriptPage && review && deferred !== review.id && (
                 <div className="tools-approval-wrap">
                   <Approval
@@ -1300,6 +1311,14 @@ function Application({ initial }: { initial: Data }) {
                       runs.updateDraft(current, { queue: draft.queue.filter((x) => x.id !== id) }, true)
                     }
                     resume={() => runs.dispatch(thread, draft.queue[0])}
+                  />
+                )}
+                {pendingInput && deferred !== pendingInput.id && (
+                  <InputRequest
+                    key={pendingInput.id}
+                    ev={pendingInput}
+                    cancel={() => runs.answerInput(jobKey, pendingInput.id)}
+                    answer={(value) => runs.answerInput(jobKey, pendingInput.id, value)}
                   />
                 )}
                 {review && deferred !== review.id && (
