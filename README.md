@@ -22,9 +22,9 @@ Project tasks stay local and separate from the personal Tasks board and Supabase
 
 ## Working with agents
 
-Choose Chat for conversation, Plan for inspection or Agent for changes. Agents can use workspace tools, MCP connections, Code Mode and subagents. Each turn can launch up to 24 subagents. Subagents cannot spawn others. Settings groups Models, Connections, Tools & Code Mode and Monitor into one place; the sidebar keeps daily actions only. Agents can apply multi-file patches with `apply_patch`, search respecting `.gitignore`, read nested `AGENTS.md` rules, and attach optional LSP diagnostics when configured.
+Choose Chat for conversation, Plan for inspection or Agent for changes. Agents can use workspace tools, MCP connections (including elicitation, prompts and deferred tool discovery), Code Mode and subagents. Each turn can launch up to 24 subagents. Subagents cannot spawn others. Settings groups Models, Connections, Tools & Code Mode and Monitor into one place; the sidebar keeps daily actions only. Agents can apply multi-file patches with `apply_patch`, search respecting `.gitignore`, read nested `AGENTS.md` rules, create Git branches/commits, attach optional LSP diagnostics, manage GitHub/Linear issues and pull requests, and use Always-allow rules for local commands and paths.
 
-Use **Create subagent** in the model menu or type `/subagent`. Name the agent and choose its model and permissions. Send the assignment in your next message. Agents can also create and then invoke workers by ID during a turn.
+Use **Create subagent** in the model menu or type `/subagent`. Name the agent and choose its model and permissions. Send the assignment in your next message. Agents can also create and invoke workers by ID during a turn, pin a separate account/model/effort per worker, link a project task for handoff, or run writable workers in an isolated Git worktree with the diff saved as an artifact.
 
 Choose **Orchestrator** or `/orchestrator` to select a planning and review model and a separate executor for this conversation. Both receive chat context and attachments. They can use different providers and reasoning levels. Save defaults in Tools.
 
@@ -32,7 +32,7 @@ Choose **Orchestrator** or `/orchestrator` to select a planning and review model
 - **Auto Review** allows routine operations including task creation and edits. Sensitive operations still prompt.
 - **Turbo** skips review for enabled operations allowed by the mode, including shell commands and MCP. Commands requesting extra sandbox access still need approval. Use it only in trusted environments.
 
-On Windows, PowerShell commands, verification, background commands and local MCP servers use AppContainer and a Job Object with networking off by default. An agent can request one-command outbound Internet access or read and execute permission for a specific external SDK folder. Shell commands have write access to the selected workspace. Local MCP servers receive no project folder grant. Browser, HTTP and provider tools have separate access. Non-Windows builds still run commands with your user permissions.
+On Windows, PowerShell commands, verification, background commands and local MCP servers use AppContainer and a Job Object with networking off by default. An agent can request one-command outbound Internet access or read and execute permission for a specific external SDK folder. Shell commands have write access to the selected workspace. Local MCP servers receive no project folder grant. Browser, HTTP and provider tools have separate access. On macOS/Linux workspace shells use Seatbelt or bubblewrap when available (API keys go to Keychain/libsecret); otherwise they fall back to your user permissions. Shell edits to tracked Git files are recorded in undo history.
 
 ## Browser and skills
 

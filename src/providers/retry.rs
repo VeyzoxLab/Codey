@@ -9,8 +9,17 @@ fn transient(error: &str) -> bool {
                 .next()?
                 .parse::<u16>()
                 .ok()),
-            Some(408 | 500..=599)
+            Some(408 | 429 | 500..=599)
         )
+}
+
+fn retry_after_ms(error: &str) -> Option<u64> {
+    error
+        .split("retry-after=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|value| value.trim_end_matches('s').parse::<u64>().ok())
+        .map(|secs| secs.saturating_mul(1_000).min(60_000))
 }
 
 // Some adapters replay the whole answer, split across arbitrary UTF-8 chunks.
@@ -100,8 +109,12 @@ pub async fn complete_with_retry(
                     resume.pending.clear();
                     resume.prefix = resume.text.len();
                 }
-                tokio::time::sleep(Duration::from_millis(if retries == 1 { 500 } else { 1500 }))
-                    .await;
+                let delay = retry_after_ms(&error)
+                    .unwrap_or(if retries == 1 { 500 } else { 1500 })
+                    .min(60_000);
+                if delay > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                }
             }
             Err(error) => {
                 history.truncate(original);
@@ -123,6 +136,7 @@ mod tests {
             INTERRUPTED,
             "HTTP 503 - x",
             "HTTP 408",
+            "HTTP 429 · model · Quota exceeded",
         ] {
             assert!(transient(e));
         }
@@ -131,11 +145,19 @@ mod tests {
             BAD_RESPONSE,
             BAD_CALL,
             "HTTP 401",
-            "HTTP 429",
             "HTTP 400 - HTTP 500",
         ] {
             assert!(!transient(e));
         }
+        assert_eq!(
+            retry_after_ms("HTTP 429 · model · Quota exceeded · retry-after=3"),
+            Some(3_000)
+        );
+        assert_eq!(retry_after_ms("HTTP 429 · model · Quota exceeded"), None);
+        assert_eq!(
+            retry_after_ms("HTTP 429 · model · retry-after=9999"),
+            Some(60_000)
+        );
     }
     #[test]
     fn replay_does_not_duplicate_unicode() {

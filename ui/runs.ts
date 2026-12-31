@@ -54,6 +54,7 @@ export type Job = {
   controller: AbortController
   since: number
   approvals: EventData[]
+  inputs: EventData[]
   readonly approval?: EventData
   stage: string
   round: number
@@ -198,6 +199,7 @@ export function useRuns(
       activeAgents: 0,
       controller: new AbortController(),
       approvals: [],
+      inputs: [],
       get approval() {
         return this.approvals[0]
       },
@@ -228,7 +230,17 @@ export function useRuns(
           }
           if (ev.event === 'approval_end') {
             job.approvals = job.approvals.filter((a) => a.id !== ev.id)
-            if (!job.approval) {
+            if (!job.approval && !job.inputs.length) {
+              job.phase = 'waiting'
+              job.stage = tr('Processing', 'Đang xử lý')
+            }
+          }
+          if (ev.event === 'input_request') {
+            if (!job.inputs.some((a) => a.id === ev.id)) job.inputs.push(ev)
+          }
+          if (ev.event === 'input_end') {
+            job.inputs = job.inputs.filter((a) => a.id !== ev.id)
+            if (!job.approval && !job.inputs.length) {
               job.phase = 'waiting'
               job.stage = tr('Processing', 'Đang xử lý')
             }
@@ -275,6 +287,10 @@ export function useRuns(
           if (job.approval) {
             job.phase = 'review'
             job.stage = tr('Waiting for approval', 'Chờ bạn duyệt')
+          }
+          if (job.inputs.length) {
+            job.phase = 'review'
+            job.stage = tr('Waiting for your input', 'Chờ bạn nhập thông tin')
           }
           if (ev.event !== 'text' && ev.event !== 'thinking') draw()
           receive(ev)
@@ -585,6 +601,26 @@ export function useRuns(
       draw()
     }
   }
+  async function answerInput(key: string, id: string, value?: EventData) {
+    const job = jobs.get(key)
+    const ev = job?.inputs.find((item) => item.id === id)
+    if (!job || !ev || ev.answering) return
+    ev.answering = true
+    draw()
+    try {
+      await rpc('input_response', value ? { id, value } : { id, cancel: true })
+      job.inputs = job.inputs.filter((item) => item.id !== id)
+    } catch (e) {
+      ev.answering = false
+      toast(message(e))
+    } finally {
+      if (!job.approval && !job.inputs.length) {
+        job.phase = 'waiting'
+        job.stage = tr('Processing', 'Đang xử lý')
+      }
+      draw()
+    }
+  }
   return {
     jobs,
     draft,
@@ -593,6 +629,7 @@ export function useRuns(
     run,
     dispatch,
     approve,
+    answerInput,
     stop: (key: string) => jobs.get(key)?.controller.abort(),
   }
 }

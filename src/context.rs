@@ -87,17 +87,7 @@ fn clip(s: &str, max: usize) -> String {
 }
 
 fn message_tokens(m: &Value) -> u64 {
-    let mut bytes = m["content"].to_string().len() as u64 + 24;
-    if let Some(calls) = m["tool_calls"].as_array() {
-        for c in calls {
-            bytes = bytes.saturating_add(c.to_string().len() as u64);
-        }
-    }
-    if let Some(images) = m["images"].as_array() {
-        // Provider APIs price an image near 1k tokens regardless of base64 size.
-        bytes = bytes.saturating_add(images.len() as u64 * 4_000);
-    }
-    bytes.div_ceil(4)
+    usage::estimate_message_tokens(m)
 }
 
 pub fn estimate_history_tokens(messages: &[Value]) -> u64 {

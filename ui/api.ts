@@ -38,6 +38,7 @@ export type UsageRange = 'day' | 'week' | 'month' | 'all'
 type Counts = { calls: number; inputTokens: number; outputTokens: number; estCostUsd: number }
 export type UsageStats = {
   totals: Counts & {
+    estimatedCalls: number
     okCalls: number
     cachedTokens: number
     reasoningTokens: number
@@ -94,6 +95,9 @@ type RpcContract = {
   delete: [params: { kind: ItemKind; id: string; scope?: string }, result: unknown]
   approve: [params: { id: string; allow: boolean }, result: unknown]
 
+  refresh_app: [ById, Row]
+  allow_rule: [{ tool: string; match: string }, Row]
+  input_response: [ById & ({ value: EventData } | { cancel: true }), unknown]
   browser_action: [{ thread: string; action: string; scope: string } & EventData, EventData]
   cancel_subagent: [ById, unknown]
   subagent_list: [{ thread: string }, Row[]]
@@ -194,7 +198,7 @@ export type StreamEvent = EventData &
   (
     | { event: 'error' | 'text' | 'thinking'; text: string }
     | { event: 'task' | 'account' | 'cloud' | 'change' | 'checkpoint' | 'citation'; item: Row }
-    | { event: 'task_deleted' | 'approval_end'; id: string }
+    | { event: 'task_deleted' | 'approval_end' | 'input_request' | 'input_end'; id: string }
     | { event: 'approval'; id: string; name: string; args: EventData }
     | { event: 'auth'; stage: 'browser' | 'device'; url?: string; code?: string }
     | { event: 'network_retry'; attempt: number }

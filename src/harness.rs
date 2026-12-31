@@ -246,6 +246,164 @@ fn risky_command(cmd: &str) -> bool {
     )
 }
 
+/// Glob match where `*`/`?` stay within one path segment and `**` crosses `/`.
+fn glob_match(pattern: &str, text: &str) -> bool {
+    enum Token {
+        Star,
+        DoubleStar,
+        Any,
+        Char(char),
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' if chars.get(i + 1) == Some(&'*') => {
+                tokens.push(Token::DoubleStar);
+                i += 2;
+            }
+            '*' => {
+                tokens.push(Token::Star);
+                i += 1;
+            }
+            '?' => {
+                tokens.push(Token::Any);
+                i += 1;
+            }
+            ch => {
+                tokens.push(Token::Char(ch));
+                i += 1;
+            }
+        }
+    }
+    let text: Vec<char> = text.chars().collect();
+    let mut dp = vec![false; text.len() + 1];
+    dp[0] = true;
+    for token in tokens {
+        let mut next = vec![false; text.len() + 1];
+        match token {
+            Token::DoubleStar => {
+                let mut seen = false;
+                for j in 0..=text.len() {
+                    seen |= dp[j];
+                    next[j] = seen;
+                }
+            }
+            Token::Star => {
+                next[0] = dp[0];
+                for j in 1..=text.len() {
+                    next[j] = dp[j] || (next[j - 1] && text[j - 1] != '/');
+                }
+            }
+            Token::Any => {
+                for j in 1..=text.len() {
+                    next[j] = dp[j - 1] && text[j - 1] != '/';
+                }
+            }
+            Token::Char(ch) => {
+                for j in 1..=text.len() {
+                    next[j] = dp[j - 1] && text[j - 1] == ch;
+                }
+            }
+        }
+        dp = next;
+    }
+    dp[text.len()]
+}
+
+fn patch_paths(args: &Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    for raw in field(args, "patch").lines() {
+        let line = raw.trim();
+        for prefix in [
+            "*** Add File:",
+            "*** Update File:",
+            "*** Delete File:",
+            "*** Move to:",
+        ] {
+            if let Some(path) = line.strip_prefix(prefix) {
+                paths.push(path.trim().replace('\\', "/"));
+            }
+        }
+    }
+    paths
+}
+
+pub fn valid_rule(tool: &str, pattern: &str) -> bool {
+    matches!(
+        tool,
+        "run_command" | "verify_changes" | "write_file" | "edit_file" | "apply_patch"
+    ) && !pattern.trim().is_empty()
+        && pattern.len() <= 512
+        && !pattern.chars().any(char::is_control)
+}
+
+/// Match a persisted always-allow rule. Only local command/file tools are
+/// eligible; network grants, MCP and external app writes always review.
+pub fn allowed_by_rule(rules: &Value, tool: &str, args: &Value) -> bool {
+    let Some(list) = rules.as_array() else {
+        return false;
+    };
+    if !matches!(
+        tool,
+        "run_command" | "verify_changes" | "write_file" | "edit_file" | "apply_patch"
+    ) {
+        return false;
+    }
+    for rule in list.iter().take(100) {
+        if field(rule, "tool") != tool {
+            continue;
+        }
+        let pattern = field(rule, "match").trim();
+        if pattern.is_empty() {
+            continue;
+        }
+        match tool {
+            "run_command" | "verify_changes" => {
+                let command = field(args, "command").trim();
+                if pattern == command {
+                    return true;
+                }
+                if let Some(prefix) = pattern.strip_suffix('*')
+                    && !prefix.is_empty()
+                    && command.starts_with(prefix.trim_end())
+                {
+                    return true;
+                }
+            }
+            "write_file" | "edit_file" => {
+                let path = field(args, "path").replace('\\', "/");
+                if glob_match(&pattern.replace('\\', "/"), &path) {
+                    return true;
+                }
+            }
+            "apply_patch" => {
+                let normalized = pattern.replace('\\', "/");
+                let paths = patch_paths(args);
+                if !paths.is_empty() && paths.iter().all(|path| glob_match(&normalized, path)) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Writes performed through connected GitHub/Linear apps always require review.
+pub fn external_write_tool(tool: &str) -> bool {
+    [
+        "github_pr_",
+        "github_comment_",
+        "github_update_",
+        "linear_comment_",
+        "linear_update_",
+    ]
+    .iter()
+    .any(|prefix| tool.starts_with(prefix))
+}
+
 /// Classify whether a tool invocation is sensitive in `auto_review` mode and must
 /// ALWAYS prompt the user even if its base Rattle risk would be auto-approved.
 /// The caller's mode limits available tools. Auto review uses the same
@@ -253,6 +411,12 @@ fn risky_command(cmd: &str) -> bool {
 pub fn sensitive_reason(tool: &str, args: &Value) -> Option<&'static str> {
     if tool.starts_with("m_") {
         return Some("External MCP tool calls require approval.");
+    }
+    if external_write_tool(tool) {
+        return Some("External app write actions require approval.");
+    }
+    if matches!(tool, "git_commit" | "git_branch") {
+        return Some("Modifies Git history or branches.");
     }
     if matches!(tool, "write_file" | "edit_file") && sensitive_path(field(args, "path")) {
         return Some("Editing sensitive config, dependency, or build files.");
@@ -308,40 +472,37 @@ pub fn sensitive_reason(tool: &str, args: &Value) -> Option<&'static str> {
     None
 }
 
-fn detect_verify_command(root: &Path) -> (&'static str, &'static str) {
+fn detect_verify_command(root: &Path) -> (String, String) {
     if !root.is_dir() {
-        return ("none", "");
+        return ("none".into(), String::new());
     }
     if root.join("Cargo.toml").is_file() {
         if root.join("package.json").is_file() {
-            return ("rust+node", "npm run build; cargo check");
+            return ("rust+node".into(), "npm run build; cargo check".into());
         }
-        return ("rust", "cargo check");
+        return ("rust".into(), "cargo check".into());
     }
     let pkg = root.join("package.json");
     if pkg.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&pkg)
             && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+            && let Some(scripts) = parsed["scripts"].as_object()
         {
-            if parsed["scripts"]["typecheck"].is_string() {
-                return ("node", "npm run typecheck");
-            }
-            if parsed["scripts"]["build"].is_string() {
-                return ("node", "npm run build");
-            }
-            if parsed["scripts"]["test"].is_string() {
-                return ("node", "npm test");
+            for name in ["verify", "typecheck", "build", "lint", "test"] {
+                if scripts.get(name).and_then(|v| v.as_str()).is_some() {
+                    return ("node".into(), format!("npm run {name}"));
+                }
             }
         }
-        return ("node", "npm test");
+        return ("node".into(), "npm test".into());
     }
     if root.join("pyproject.toml").is_file() || root.join("pytest.ini").is_file() {
-        return ("python", "pytest -q");
+        return ("python".into(), "pytest -q".into());
     }
     if root.join("go.mod").is_file() {
-        return ("go", "go test ./...");
+        return ("go".into(), "go test ./...".into());
     }
-    ("generic", "")
+    ("generic".into(), String::new())
 }
 
 fn git_branch_info(root: &Path) -> (String, usize) {
@@ -501,6 +662,8 @@ pub fn is_state_mutating_tool(name: &str) -> bool {
             | "scratchpad_write"
             | "save_artifact"
             | "graph_rebuild"
+            | "git_commit"
+            | "git_branch"
             | "browser_press"
             | "browser_hover"
             | "browser_resize"
@@ -827,6 +990,66 @@ mod tests {
             .is_none()
         );
         assert!(is_state_mutating_tool("apply_patch"));
+        assert!(external_write_tool("github_pr_abcd"));
+        assert!(external_write_tool("linear_comment_abcd"));
+        assert!(!external_write_tool("issues_abcd"));
+    }
+
+    #[test]
+    fn approval_rules_match_only_eligible_local_tools() {
+        let rules = json!([
+            {"tool":"run_command","match":"npm test*"},
+            {"tool":"edit_file","match":"src/**"},
+            {"tool":"apply_patch","match":"docs/**"},
+            {"tool":"write_file","match":"Cargo.toml"},
+            {"tool":"github_pr_abcd","match":"*"},
+        ]);
+        assert!(allowed_by_rule(
+            &rules,
+            "run_command",
+            &json!({"command":"npm test -- --run"})
+        ));
+        assert!(!allowed_by_rule(
+            &rules,
+            "run_command",
+            &json!({"command":"npm publish"})
+        ));
+        assert!(allowed_by_rule(
+            &rules,
+            "edit_file",
+            &json!({"path":"src\\lib\\main.rs"})
+        ));
+        assert!(!allowed_by_rule(
+            &rules,
+            "write_file",
+            &json!({"path":"src/new.rs"})
+        ));
+        assert!(allowed_by_rule(
+            &rules,
+            "write_file",
+            &json!({"path":"Cargo.toml"})
+        ));
+        assert!(allowed_by_rule(
+            &rules,
+            "apply_patch",
+            &json!({"patch":"*** Begin Patch\n*** Update File: docs/a.md\n@@\n-a\n+b\n*** End Patch"})
+        ));
+        assert!(!allowed_by_rule(
+            &rules,
+            "apply_patch",
+            &json!({"patch":"*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** End Patch"})
+        ));
+        assert!(!allowed_by_rule(
+            &rules,
+            "github_pr_abcd",
+            &json!({"title":"x"})
+        ));
+        assert!(!allowed_by_rule(&rules, "m_abcd_0_tool", &json!({})));
+        assert!(valid_rule("run_command", "npm test*"));
+        assert!(!valid_rule("read_file", "src/**"));
+        assert!(!valid_rule("run_command", ""));
+        assert!(glob_match("src/**/*.ts", "src/a/b/c.ts"));
+        assert!(!glob_match("src/*.ts", "src/a/c.ts"));
     }
 
     #[test]

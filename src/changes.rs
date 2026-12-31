@@ -390,6 +390,72 @@ pub fn apply_with_subagent(
     )
 }
 
+/// Record changes that were already applied outside Codey (e.g. a shell command)
+/// so the existing undo journal can restore them. Never mutates files.
+pub fn record_external(
+    home: &Path,
+    root: &Path,
+    path: &Path,
+    before: Option<&str>,
+    after: Option<&str>,
+    thread: &str,
+    subagent_id: &str,
+) -> Result<Value> {
+    if before == after {
+        return Ok(Value::Null);
+    }
+    if before.is_none() && after.is_none() {
+        return Ok(Value::Null);
+    }
+    if before.is_some_and(|text| text.len() > workspace::MAX_FILE || text.contains('\0'))
+        || after.is_some_and(|text| text.len() > workspace::MAX_FILE || text.contains('\0'))
+    {
+        return Err("External change exceeds the 1 MiB UTF-8 undo limit.".into());
+    }
+    let root = workspace::workspace(root)?;
+    let rel = workspace::relative(path.to_str().ok_or("Invalid changed path.")?)?;
+    if rel.as_os_str().is_empty() {
+        return Err("Invalid changed path.".into());
+    }
+    let deleted = after.is_none();
+    if deleted && before.is_none() {
+        return Ok(Value::Null);
+    }
+    let diff = Diff::between(before.unwrap_or(""), after.unwrap_or(""));
+    let mut db = open(home)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    let id = Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO edits(id,root,path,thread,updated,before_text,after_text,added,removed,subagent_id,deleted)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![
+            id,
+            as_text(&root)?,
+            as_text(&rel)?,
+            thread,
+            now(),
+            before,
+            after.unwrap_or(""),
+            diff.added as i64,
+            diff.removed as i64,
+            subagent_id,
+            if deleted { 1 } else { 0 },
+        ],
+    )
+    .map_err(db_error)?;
+    let change = tx
+        .query_row(
+            &format!("SELECT {SUMMARY} FROM edits WHERE id=?1"),
+            [&id],
+            summary,
+        )
+        .map_err(db_error)?;
+    tx.commit().map_err(db_error)?;
+    Ok(change)
+}
+
 pub struct PatchFile {
     pub path: PathBuf,
     pub before: Option<String>,
@@ -1211,6 +1277,57 @@ mod tests {
         );
         assert_eq!(detail(&f.home, &f.root, &first).unwrap()["undone"], true);
         assert_eq!(detail(&f.home, &f.root, &second).unwrap()["undone"], false);
+    }
+
+    #[test]
+    fn external_shell_changes_can_be_journaled_and_undone() {
+        let f = Fixture::new();
+        let path = f.root.join("shell.txt");
+        fs::write(&path, "after\n").unwrap();
+        let change = record_external(
+            &f.home,
+            &f.root,
+            Path::new("shell.txt"),
+            Some("before\n"),
+            Some("after\n"),
+            "thread",
+            "sub-1",
+        )
+        .unwrap();
+        assert_eq!(change["added"], 1);
+        assert_eq!(change["removed"], 1);
+        let id = change["id"].as_str().unwrap();
+        undo(&f.home, &f.root, id).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "before\n");
+        // A file created by a shell command is removed on undo.
+        fs::write(f.root.join("created.txt"), "new").unwrap();
+        let created = record_external(
+            &f.home,
+            &f.root,
+            Path::new("created.txt"),
+            None,
+            Some("new"),
+            "thread",
+            "",
+        )
+        .unwrap();
+        undo(&f.home, &f.root, created["id"].as_str().unwrap()).unwrap();
+        assert!(!f.root.join("created.txt").exists());
+        // A deleted tracked file is restored on undo.
+        fs::remove_file(&path).unwrap();
+        let deleted = record_external(
+            &f.home,
+            &f.root,
+            Path::new("shell.txt"),
+            Some("before\n"),
+            None,
+            "thread",
+            "",
+        )
+        .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        undo(&f.home, &f.root, deleted["id"].as_str().unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "before\n");
     }
 
     #[test]

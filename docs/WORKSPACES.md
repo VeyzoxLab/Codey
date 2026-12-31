@@ -21,9 +21,11 @@ Codey tạo [AppContainer](https://learn.microsoft.com/en-us/windows/win32/secau
 | Hook PreToolUse | Chạy riêng, không được cấp thư mục dự án. Nhận dữ liệu công cụ trên stdin. |
 | Trình duyệt, MCP HTTP, Git tích hợp, Codex CLI, nhà cung cấp AI | Nằm ngoài trình khởi chạy này. Kiểm tra quyền và dữ liệu gửi đi riêng. |
 
-Chọn thư mục dự án hẹp, tránh đặt khóa, hồ sơ Codey hoặc dữ liệu cá nhân trong đó. Shell có thể đọc các tệp trong dự án mà công cụ đọc tệp tích hợp bỏ qua. Quyền có sẵn của Windows đối với tệp hệ thống, ứng dụng và tài nguyên chia sẻ vẫn áp dụng. Shell không ghi lịch sử hoàn tác cho từng thay đổi. Không dùng thư mục gốc của ổ đĩa.
+Chọn thư mục dự án hẹp, tránh đặt khóa, hồ sơ Codey hoặc dữ liệu cá nhân trong đó. Shell có thể đọc các tệp trong dự án mà công cụ đọc tệp tích hợp bỏ qua. Quyền có sẵn của Windows đối với tệp hệ thống, ứng dụng và tài nguyên chia sẻ vẫn áp dụng. Trong repo Git, Codey chụp baseline trước `run_command`/`verify_changes` và ghi thay đổi tệp tracked hoặc tệp mới tạo vào lịch sử hoàn tác; tệp untracked có từ trước được bỏ qua để tránh mất dữ liệu. Không dùng thư mục gốc của ổ đĩa.
 
-Thư mục cần hỗ trợ ACL Windows. Codey thêm một mục quyền tạm thời có kế thừa rồi thu hồi khi tiến trình kết thúc. Thư mục lớn có thể mất thời gian cập nhật. Nếu ứng dụng bị buộc đóng, hồ sơ AppContainer và mục quyền dành cho SID cũ có thể còn trên máy. Phiên mới dùng SID mới. SDK cần ghi cache ngoài dự án hoặc không kế thừa ACL vẫn có thể gặp lỗi. Nếu thư mục SDK do quản trị viên sở hữu và Codey không thể điều chỉnh ACL, lệnh chỉ có quyền sẵn có của AppContainer. Node chạy với `--preserve-symlinks` và `--preserve-symlinks-main` để tránh truy vấn từng thư mục cha. Các bản thử nghiệm ngoài Windows chạy lệnh bằng quyền người dùng hiện tại.
+Thư mục cần hỗ trợ ACL Windows. Codey thêm một mục quyền tạm thời có kế thừa rồi thu hồi khi tiến trình kết thúc. Thư mục lớn có thể mất thời gian cập nhật. Nếu ứng dụng bị buộc đóng, hồ sơ AppContainer và mục quyền dành cho SID cũ có thể còn trên máy. Phiên mới dùng SID mới. SDK cần ghi cache ngoài dự án hoặc không kế thừa ACL vẫn có thể gặp lỗi. Nếu thư mục SDK do quản trị viên sở hữu và Codey không thể điều chỉnh ACL, lệnh chỉ có quyền sẵn có của AppContainer. Node chạy với `--preserve-symlinks` và `--preserve-symlinks-main` để tránh truy vấn từng thư mục cha.
+
+Trên Linux, lệnh workspace dùng `bwrap` (bubblewrap) để bind thư mục dự án, ẩn mạng trừ khi lệnh được duyệt và bind hệ thống ở chế độ chỉ đọc. Trên macOS, Codey dùng Seatbelt (`sandbox-exec`) với hồ sơ chỉ cho ghi trong thư mục dự án/tạm và chặn mạng khi chưa duyệt. Nếu hệ thống thiếu công cụ sandbox, Codey quay lại chạy bằng quyền người dùng hiện tại; biến `CODEY_SANDBOX` cho biết cơ chế đang dùng (`bwrap` hoặc `seatbelt`). Khóa API trên macOS/Linux được lưu trong Keychain (`security`) hoặc libsecret (`secret-tool`), không nằm trong SQLite.
 
 ## Xin quyền cho một lệnh
 
@@ -45,12 +47,17 @@ return codemode.verify_changes({
 
 Duyệt một lần áp dụng đến khi lệnh hoặc job kết thúc. Turbo vẫn hỏi. Từ chối sẽ dừng lần gọi đó. Lệnh theo lịch, hook và MCP stdio không kế thừa quyền. Hook vẫn có thể chặn lệnh đã được duyệt.
 
+## Quy tắc Luôn cho phép, Git và ứng dụng ngoài
+
+Trong hộp duyệt, **Luôn cho phép** lưu một quy tắc vào `approvalRules` cho `run_command`/`verify_changes` (khớp chính xác lệnh hoặc tiền tố kết thúc bằng `*`) và `write_file`/`edit_file`/`apply_patch` (glob đường dẫn: `*` trong một thư mục, `**` qua nhiều cấp). Quy tắc chỉ bỏ bước hỏi cho công cụ cục bộ trong chế độ cho phép; quyền mạng/SDK bổ sung, công cụ MCP và mọi thao tác ghi của ứng dụng ngoài (GitHub/Linear) vẫn luôn cần duyệt. Quản lý/xóa quy tắc trong **Cài đặt → Agent**. `git_branch` và `git_commit` thao tác trên nhánh/commit trong thư mục hiện tại và luôn nhạy cảm trong Auto Review. GitHub hỗ trợ tạo pull request, bình luận và cập nhật/đóng issue; Linear hỗ trợ bình luận và cập nhật tiêu đề/mô tả; mọi thao tác ghi này đều buộc duyệt kể cả ở Turbo.
+
 ## Subagent và Orchestrator
 
 Agent chính, subagent và Executor dùng cùng chính sách duyệt hiện tại. Trong Auto Review, các thao tác thường như sửa mã nguồn và chạy kiểm thử được tự duyệt. Tệp cấu hình nhạy cảm, lệnh rủi ro và yêu cầu thêm quyền vẫn cần duyệt. Subagent chỉ đọc vẫn không được sửa tệp hoặc chạy lệnh.
 
 - Trong menu model, chọn **Tạo subagent** hoặc dùng `/subagent`. Đặt tên, chọn tài khoản và model. Mặc định subagent chỉ đọc. Sau khi tạo, gửi nhiệm vụ trong tin nhắn kế tiếp. Tạo subagent chưa gọi model để sinh câu trả lời.
-- Agent chính có thể gọi `create_subagent` rồi dùng ID được trả về trong `invoke_subagent` hoặc `parallel_subagents`. ID tạo mới dùng trong lượt hiện tại. Các lượt chạy dở có thể tiếp tục từ lịch sử đã lưu trong đúng chat và workspace. Cấu hình vai trò cũ không còn được áp dụng.
+- Agent chính có thể gọi `create_subagent` rồi dùng ID được trả về trong `invoke_subagent` hoặc `parallel_subagents`. `create_subagent` nhận tùy chọn `account`, `model`, `effort` để ghim model riêng và `task_id` để gắn việc dự án; khi chạy, việc chuyển sang `doing` và nhận kết quả subagent trong `subagentResult`. ID tạo mới dùng trong lượt hiện tại. Các lượt chạy dở có thể tiếp tục từ lịch sử đã lưu trong đúng chat và workspace (trừ lượt cách ly worktree). Cấu hình vai trò cũ không còn được áp dụng.
+- Đặt `isolation: "worktree"` cho subagent có quyền ghi trong chế độ Agent để chạy cách ly trong Git worktree tạm. Worktree cần thư mục dự án là gốc repo Git; Codey chép thay đổi tracked đang có và tệp untracked (tối đa 512 tệp/32 MiB) sang worktree, sau khi xong lưu diff thành artifact `.patch` rồi xóa worktree. Thay đổi trong worktree không tự áp dụng vào workspace chính.
 - Chọn **Orchestrator** hoặc `/orchestrator` để đặt cặp model cho cuộc trò chuyện. Trong **Công cụ → Cài đặt Orchestrator**, lưu lựa chọn mặc định. Model điều phối lập kế hoạch và duyệt kết quả ở chế độ chỉ đọc. Model thực thi làm việc theo quyền hiện tại. Chế độ Plan giữ cả hai ở quyền chỉ đọc. Chọn model đơn hoặc nhấn × trên ô chat để thoát.
 - Hai tài khoản có thể thuộc các nhà cung cấp khác nhau. Cả hai nhận ngữ cảnh hội thoại và tệp đính kèm. Báo cáo lập kế hoạch và thực thi được chuyển sang bước sau. Mức suy luận áp dụng riêng cho từng model nếu nhà cung cấp hỗ trợ.
 
@@ -80,7 +87,7 @@ Hook chạy trong `Session::dispatch` sau Rattle và bước duyệt cho công c
 
 ## Kiểm tra kết nối và lập trình
 
-Máy khách HTTP của luồng mô hình dùng 12 giây để kết nối và 90 giây chờ dữ liệu tiếp theo. Khi kết nối bị ngắt, hết thời gian chờ, hoặc máy chủ trả 408 hay 5xx, Codey thử lại tối đa hai lần sau 0,5 và 1,5 giây. Mô hình nhận văn bản dang dở và lịch sử công cụ. Codey loại tiền tố trùng hoàn toàn và bỏ các lệnh chưa nhận đủ. Đây là yêu cầu tiếp tục gửi cho mô hình. Nhà cung cấp có thể diễn đạt lại nội dung hoặc tính phí cho lần gửi mới.
+Máy khách HTTP của luồng mô hình dùng 12 giây để kết nối và 90 giây chờ dữ liệu tiếp theo. Khi kết nối bị ngắt, hết thời gian chờ, hoặc máy chủ trả 408, 429 hay 5xx, Codey thử lại tối đa hai lần (0,5/1,5 giây, hoặc theo `Retry-After` nếu có, tối đa 60 giây). Mô hình nhận văn bản dang dở và lịch sử công cụ. Codey loại tiền tố trùng hoàn toàn và bỏ các lệnh chưa nhận đủ. Đây là yêu cầu tiếp tục gửi cho mô hình. Nhà cung cấp có thể diễn đạt lại nội dung hoặc tính phí cho lần gửi mới. Nếu cấu hình `fallbackAccount` (và tùy chọn `fallbackModel`), Codey chuyển sang tài khoản dự phòng một lần khi nhà cung cấp chính trả 429/hết hạn mức sau các lần thử lại. Ngân sách `chatTokenBudget`/`chatCostBudgetUsd` và `projectTokenBudget`/`projectCostBudgetUsd` được kiểm tra cộng dồn theo dữ liệu `usage_log` trước mỗi lượt.
 
 Chạy `npm test` và `npm run test:ui` trên Windows. Để kiểm tra riêng luồng dài sau khi build bản Community, chạy trong PowerShell.
 

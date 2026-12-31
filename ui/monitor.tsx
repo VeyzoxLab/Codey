@@ -163,6 +163,8 @@ export function Monitor() {
   const totals: Partial<UsageStats['totals']> = stats?.totals || {}
   const byModel = stats?.byModel || []
   const byTool = stats?.byTool || []
+  const byThread = stats?.byThread || []
+  const daily = stats?.daily || []
   const recentTools = (stats?.recentTools || []).filter((r) => {
     const q = auditQuery.trim().toLowerCase()
     if (!q) return true
@@ -311,6 +313,7 @@ export function Monitor() {
               <span>
                 Cache {fmtNum(totals.cachedTokens || 0)} · {tr('Reasoning', 'Suy luận')}{' '}
                 {fmtNum(totals.reasoningTokens || 0)}
+                {!!totals.estimatedCalls && ` · ${tr('Estimated', 'Ước tính')} ${totals.estimatedCalls}`}
               </span>
             </div>
             <div className="kpi-card">
@@ -392,6 +395,68 @@ export function Monitor() {
                         <td>{t.calls ? Math.round((t.ok / t.calls) * 100) : 0}%</td>
                         <td>{t.calls ? Math.round(t.durationMs / t.calls) : 0}</td>
                         <td>{fmtBytes(t.bytesOut || 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="settings-card">
+            <h3>{tr('Daily Usage', 'Mức sử dụng theo ngày')}</h3>
+            {!daily.length ? (
+              <p className="muted">{tr('No daily usage in this time range.', 'Chưa có dữ liệu theo ngày trong khoảng thời gian này.')}</p>
+            ) : (
+              <div className="monitor-table-wrap">
+                <table className="monitor-table">
+                  <thead>
+                    <tr>
+                      <th>{tr('Day', 'Ngày')}</th>
+                      <th>{tr('Calls', 'Lượt gọi')}</th>
+                      <th>{tr('Tokens', 'Token')}</th>
+                      <th>{tr('Cost', 'Chi phí')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {daily.map((d) => (
+                      <tr key={d.day}>
+                        <td>{d.day}</td>
+                        <td>{d.calls}</td>
+                        <td>{fmtNum(d.tokens || 0)}</td>
+                        <td>{fmtCost(d.estCostUsd || 0)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="settings-card">
+            <h3>{tr('Usage by Chat', 'Mức sử dụng theo chat')}</h3>
+            {!byThread.length ? (
+              <p className="muted">{tr('No chat usage yet.', 'Chưa có mức sử dụng theo chat.')}</p>
+            ) : (
+              <div className="monitor-table-wrap">
+                <table className="monitor-table">
+                  <thead>
+                    <tr>
+                      <th>{tr('Chat', 'Chat')}</th>
+                      <th>{tr('Calls', 'Lượt gọi')}</th>
+                      <th>{tr('Tokens', 'Token')}</th>
+                      <th>{tr('Cost', 'Chi phí')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byThread.map((t) => (
+                      <tr key={t.threadId}>
+                        <td>
+                          <code>{String(t.threadId || '').slice(0, 8)}</code>
+                        </td>
+                        <td>{t.calls}</td>
+                        <td>{fmtNum((t.inputTokens || 0) + (t.outputTokens || 0))}</td>
+                        <td>{fmtCost(t.estCostUsd || 0)}</td>
                       </tr>
                     ))}
                   </tbody>
