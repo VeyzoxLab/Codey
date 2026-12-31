@@ -339,6 +339,7 @@ pub(super) fn spawn_with_access(
         "ProgramData",
         "ProgramFiles",
         "ProgramFiles(x86)",
+        "PSModulePath",
         "SystemDrive",
         "SystemRoot",
         "TEMP",
@@ -349,6 +350,12 @@ pub(super) fn spawn_with_access(
         // Node's realpath walk needs stat() access to every ancestor, including
         // the drive root. Keep module paths lexical instead of granting those ACLs.
         match name {
+            // The desktop environment may contain user-writable module paths.
+            // Only look up inbox modules inside the Windows PowerShell install.
+            "PSModulePath" => env.extend(wide(format!(
+                "PSModulePath={}",
+                system.join(r"WindowsPowerShell\v1.0\Modules").display()
+            ))?),
             "CODEY_SDK" => {
                 if let Some(dir) = &access.sdk {
                     env.extend(wide(format!(

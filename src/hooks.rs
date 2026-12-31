@@ -32,9 +32,15 @@ impl PreToolUse {
                 #[cfg(windows)]
                 {
                     let system=std::env::var("SystemRoot").map_err(std::io::Error::other)?;
+                    let setup = r#"
+                        $ErrorActionPreference = 'Stop'
+                        Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
+                        [Console]::InputEncoding = [Text.Encoding]::UTF8
+                        $eventData = [Console]::In.ReadToEnd() | ConvertFrom-Json
+                    "#;
                     sandbox::spawn(&format!(r"{system}\System32\WindowsPowerShell\v1.0\powershell.exe"),
                         &["-NoLogo","-NoProfile","-NonInteractive","-Command",
-                            &format!("$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.Encoding]::UTF8; $eventData=[Console]::In.ReadToEnd() | ConvertFrom-Json; {script}")],
+                            &format!("{setup}\n{script}")],
                         None,true)
                 }
                 #[cfg(not(windows))]
