@@ -912,6 +912,7 @@ function Application({ initial }: { initial: Data }) {
     if (target && target.unloaded) {
       const token = ++navigation.current
       setOpeningChat(true)
+      setTab('')
       void hydrate(target)
         .then((t) => {
           if (t && token === navigation.current) nav(p, id, board)
