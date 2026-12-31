@@ -547,6 +547,14 @@ mod tests {
             &json!({"key":"lang","content":"Vietnamese","scope":"global","category":"preference"}),
         )
         .unwrap();
+        let updated = save_memory(
+            &db,
+            ws,
+            &json!({"key":"test_cmd","content":"cargo test --locked"}),
+        )
+        .unwrap();
+        assert_eq!(m1["id"], updated["id"]);
+        assert_eq!(updated["key"], "test_cmd");
         assert_eq!(search_memories(&db, ws, &json!({})).unwrap().len(), 2);
         assert_eq!(search_memories(&db, other, &json!({})).unwrap().len(), 1);
         delete_memory(&db, &json!({"id": field(&m1, "id")})).unwrap();

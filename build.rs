@@ -45,6 +45,7 @@ fn main() {
     let major = numbers[0];
     let minor = numbers[1];
     let patch = numbers[2];
+    #[cfg(windows)]
     let revision = numbers.get(3).copied().unwrap_or(0);
     let cargo_version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
     let prefix = format!("{major}.{minor}.{patch}");

@@ -54,6 +54,7 @@ pub fn spawn(
 
 /// Only Session::dispatch may turn tool arguments into a one-command grant.
 /// Direct workspace calls, scheduled runs, stdio MCP and hooks use the default.
+#[cfg_attr(not(windows), allow(dead_code))] // grants are consumed only by AppContainer
 #[derive(Default, Debug)]
 pub struct Access {
     pub network: bool,

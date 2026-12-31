@@ -583,13 +583,16 @@ export function Settings({ initial }: { initial?: string }) {
   const notifyOnApproval = cfg.notifyOnApproval !== false
 
   async function exportBackup() {
+    const threads: Row[] = []
+    for (const t of data.threads)
+      threads.push(t.unloaded ? await rpc('thread_get', { id: t.id }) : t)
     const payload = {
       version: '0.4.2.1',
       exportedAt: new Date().toISOString(),
       projects: data.projects.map(({ id, name }) => ({ id, name })),
       projectTasks: data.projectTasks,
       tasks: data.tasks,
-      threads: data.threads,
+      threads,
       settings: {
         name: cfg.name || '',
         instructions: cfg.instructions || '',

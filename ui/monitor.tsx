@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import {
   Activity,
   Clock,
@@ -15,7 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { useApp, Switch } from './state'
-import { message, rpc, type EventData, type Row } from './api'
+import { message, rpc, type UsageRange, type UsageStats, type Row } from './api'
 import { tr, uiLocale } from './i18n'
 
 function fmtNum(n: number) {
@@ -36,11 +36,85 @@ function fmtBytes(b: number) {
   return b + ' B'
 }
 
+type Rates = Record<'input' | 'cached' | 'output', number>
+type Pricing = Record<string, Record<string, Rates>>
+function ModelPricing() {
+  const { data, settings, toast } = useApp()
+  const pricing: Pricing = data.settings.modelPricing ?? {}
+  const [busy, setBusy] = useState(false)
+  async function update(provider: string, model: string, rates?: Rates) {
+    const models = { ...(Object.hasOwn(pricing, provider) ? pricing[provider] : {}), [model]: rates }
+    const next = { ...pricing, [provider]: models }
+    if (!rates) delete models[model]
+    if (!Object.keys(models).length) delete next[provider]
+    setBusy(true)
+    try {
+      await settings({ modelPricing: next })
+      toast(tr('Pricing updated', 'Đã cập nhật đơn giá'))
+    } catch (e) {
+      toast(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <details className="settings-card">
+      <summary>{tr('Custom model pricing', 'Đơn giá model tùy chỉnh')}</summary>
+      <p>
+        {tr(
+          'USD per million tokens for future calls. Use exact provider and model IDs.',
+          'USD trên một triệu token cho các lượt gọi sau. Nhập chính xác ID provider và model.',
+        )}
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          const f = new FormData(e.currentTarget)
+          const provider = String(f.get('provider')).trim(),
+            model = String(f.get('model')).trim()
+          if (!provider || !model) return
+          void update(provider, model, {
+            input: Number(f.get('input')),
+            cached: Number(f.get('cached')),
+            output: Number(f.get('output')),
+          })
+        }}
+      >
+        <div className="flex" style={{ flexWrap: 'wrap' }}>
+          {['provider', 'model'].map((k) => (
+            <label key={k}>
+              {k} <input name={k} required maxLength={256} />
+            </label>
+          ))}
+          {['input', 'cached', 'output'].map((k) => (
+            <label key={k}>
+              {k} <input name={k} type="number" min="0" max="1000000" step="any" required />
+            </label>
+          ))}
+          <button className="secondary" disabled={busy}>
+            {tr('Save rate', 'Lưu đơn giá')}
+          </button>
+        </div>
+      </form>
+      {Object.entries(pricing).flatMap(([provider, models]) =>
+        Object.entries(models).map(([model, rates]) => (
+          <p key={JSON.stringify([provider, model])}>
+            {provider} / {model} · input {rates.input} · cached {rates.cached} · output {rates.output}{' '}
+            <button className="secondary" disabled={busy} onClick={() => void update(provider, model)}>
+              {tr('Remove', 'Xóa')}
+            </button>
+          </p>
+        )),
+      )}
+    </details>
+  )
+}
+
 export function Monitor() {
   const { root, toast } = useApp()
   const [tab, setTab] = useState<'usage' | 'audit' | 'jobs'>('usage')
-  const [range, setRange] = useState<'day' | 'week' | 'month' | 'all'>('week')
-  const [stats, setStats] = useState<EventData>()
+  const [range, setRange] = useState<UsageRange>('week')
+  const [stats, setStats] = useState<UsageStats>()
   const [jobs, setJobs] = useState<Row[]>([])
   const [schedules, setSchedules] = useState<Row[]>([])
   const [auditQuery, setAuditQuery] = useState('')
@@ -51,15 +125,17 @@ export function Monitor() {
   const [schedInterval, setSchedInterval] = useState(60)
   const [loading, setLoading] = useState(false)
 
+  const generation = useRef(0)
   const loadUsage = useCallback(async () => {
+    const request = ++generation.current
     setLoading(true)
     try {
       const res = await rpc('usage_stats', { range })
-      setStats(res)
+      if (generation.current === request) setStats(res)
     } catch (e) {
       toast(message(e))
     } finally {
-      setLoading(false)
+      if (generation.current === request) setLoading(false)
     }
   }, [range, toast])
 
@@ -84,10 +160,10 @@ export function Monitor() {
     return () => clearInterval(timer)
   }, [tab, loadJobs])
 
-  const totals = stats?.totals || {}
-  const byModel: EventData[] = stats?.byModel || []
-  const byTool: EventData[] = stats?.byTool || []
-  const recentTools: EventData[] = (stats?.recentTools || []).filter((r: EventData) => {
+  const totals: Partial<UsageStats['totals']> = stats?.totals || {}
+  const byModel = stats?.byModel || []
+  const byTool = stats?.byTool || []
+  const recentTools = (stats?.recentTools || []).filter((r) => {
     const q = auditQuery.trim().toLowerCase()
     if (!q) return true
     return (
@@ -96,10 +172,7 @@ export function Monitor() {
       String(r.error).toLowerCase().includes(q)
     )
   })
-  const maxModelTokens = Math.max(
-    1,
-    ...byModel.map((m) => (m.inputTokens || 0) + (m.outputTokens || 0)),
-  )
+  const maxModelTokens = Math.max(1, ...byModel.map((m) => (m.inputTokens || 0) + (m.outputTokens || 0)))
 
   function exportJson() {
     const url = URL.createObjectURL(
@@ -143,13 +216,22 @@ export function Monitor() {
           {tr('Monitor & Usage', 'Giám sát & Mức sử dụng')}
         </h1>
         <div className="actions">
-          <button type="button" className="secondary" onClick={() => void (tab === 'jobs' ? loadJobs() : loadUsage())}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => void (tab === 'jobs' ? loadJobs() : loadUsage())}
+          >
             <RefreshCw size={14} className={loading ? 'spin' : ''} />
             {tr('Refresh', 'Làm mới')}
           </button>
           {tab === 'usage' && (
             <>
-              <button type="button" className="secondary" onClick={exportJson}>
+              <button
+                type="button"
+                className="secondary"
+                disabled={loading || !stats}
+                onClick={exportJson}
+              >
                 <Download size={14} />
                 {tr('Export JSON', 'Xuất JSON')}
               </button>
@@ -194,7 +276,16 @@ export function Monitor() {
                 ['all', tr('All', 'Tất cả')],
               ] as const
             ).map(([k, lbl]) => (
-              <button key={k} className={range === k ? 'on' : ''} onClick={() => setRange(k)}>
+              <button
+                key={k}
+                className={range === k ? 'on' : ''}
+                onClick={() => {
+                  if (k !== range) {
+                    setStats(undefined)
+                    setRange(k)
+                  }
+                }}
+              >
                 {lbl}
               </button>
             ))}
@@ -204,18 +295,23 @@ export function Monitor() {
 
       {tab === 'usage' && (
         <>
+          <ModelPricing />
           <div className="kpi-grid">
             <div className="kpi-card">
               <small>{tr('Total tokens used', 'Tổng token đã dùng')}</small>
               <strong>{fmtNum(totals.totalTokens || 0)}</strong>
               <span>
-                {tr('In', 'Vào')} {fmtNum(totals.inputTokens || 0)} · {tr('Out', 'Ra')} {fmtNum(totals.outputTokens || 0)}
+                {tr('In', 'Vào')} {fmtNum(totals.inputTokens || 0)} · {tr('Out', 'Ra')}{' '}
+                {fmtNum(totals.outputTokens || 0)}
               </span>
             </div>
             <div className="kpi-card">
               <small>{tr('Estimated cost', 'Chi phí ước tính')}</small>
               <strong>{fmtCost(totals.estCostUsd || 0)}</strong>
-              <span>Cache {fmtNum(totals.cachedTokens || 0)} · {tr('Reasoning', 'Suy luận')} {fmtNum(totals.reasoningTokens || 0)}</span>
+              <span>
+                Cache {fmtNum(totals.cachedTokens || 0)} · {tr('Reasoning', 'Suy luận')}{' '}
+                {fmtNum(totals.reasoningTokens || 0)}
+              </span>
             </div>
             <div className="kpi-card">
               <small>{tr('Model & Tool calls', 'Lượt gọi Model & Tool')}</small>
@@ -238,7 +334,12 @@ export function Monitor() {
           <section className="settings-card">
             <h3>{tr('Breakdown by Model', 'Phân bổ theo Mô hình')}</h3>
             {!byModel.length ? (
-              <p className="muted">{tr('No model calls in this time range.', 'Chưa có lượt gọi mô hình nào trong khoảng thời gian này.')}</p>
+              <p className="muted">
+                {tr(
+                  'No model calls in this time range.',
+                  'Chưa có lượt gọi mô hình nào trong khoảng thời gian này.',
+                )}
+              </p>
             ) : (
               <div className="monitor-bars">
                 {byModel.map((m) => {
@@ -251,7 +352,8 @@ export function Monitor() {
                           {m.model} <small>({m.provider})</small>
                         </strong>
                         <span>
-                          {fmtNum(total)} tok · {fmtCost(m.estCostUsd || 0)} · {m.calls} {tr('calls', 'lượt')}
+                          {fmtNum(total)} tok · {fmtCost(m.estCostUsd || 0)} · {m.calls}{' '}
+                          {tr('calls', 'lượt')}
                         </span>
                       </div>
                       <div className="bar-track">
@@ -303,7 +405,9 @@ export function Monitor() {
       {tab === 'audit' && (
         <section className="settings-card">
           <div className="flex">
-            <h3>{tr('Tool Call Log', 'Nhật ký gọi công cụ')} ({recentTools.length})</h3>
+            <h3>
+              {tr('Tool Call Log', 'Nhật ký gọi công cụ')} ({recentTools.length})
+            </h3>
             <div className="audit-search">
               <Search size={14} />
               <input
@@ -315,7 +419,9 @@ export function Monitor() {
             </div>
           </div>
           {!recentTools.length ? (
-            <p className="muted">{tr('No tool audit entries yet.', 'Chưa có bản ghi nhật ký công cụ.')}</p>
+            <p className="muted">
+              {tr('No tool audit entries yet.', 'Chưa có bản ghi nhật ký công cụ.')}
+            </p>
           ) : (
             <div className="audit-list">
               {recentTools.map((r) => (
@@ -337,7 +443,11 @@ export function Monitor() {
                   </summary>
                   <div className="audit-detail">
                     <pre>{r.argsPreview}</pre>
-                    {r.artifactId && <small>Artifact: <code>{r.artifactId}</code></small>}
+                    {r.artifactId && (
+                      <small>
+                        Artifact: <code>{r.artifactId}</code>
+                      </small>
+                    )}
                     {r.error && <div className="error">{r.error}</div>}
                   </div>
                 </details>
@@ -351,10 +461,17 @@ export function Monitor() {
         <>
           <section className="settings-card">
             <div className="flex">
-              <h3>{tr('Background Jobs', 'Job chạy nền')} ({jobs.length})</h3>
+              <h3>
+                {tr('Background Jobs', 'Job chạy nền')} ({jobs.length})
+              </h3>
             </div>
             {!jobs.length ? (
-              <p className="muted">{tr('No running or recent background jobs.', 'Chưa có job nền nào đang chạy hoặc gần đây.')}</p>
+              <p className="muted">
+                {tr(
+                  'No running or recent background jobs.',
+                  'Chưa có job nền nào đang chạy hoặc gần đây.',
+                )}
+              </p>
             ) : (
               <div className="job-list">
                 {jobs.map((j) => (
@@ -362,7 +479,12 @@ export function Monitor() {
                     <div className="stack grow">
                       <div className="flex">
                         <strong className="ellipsis">{j.label}</strong>
-                        <span className={'status-pill ' + (j.status === 'done' ? 'ok' : j.status === 'running' ? 'running' : 'err')}>
+                        <span
+                          className={
+                            'status-pill ' +
+                            (j.status === 'done' ? 'ok' : j.status === 'running' ? 'running' : 'err')
+                          }
+                        >
                           {j.status}
                         </span>
                       </div>
@@ -374,7 +496,9 @@ export function Monitor() {
                     <button
                       type="button"
                       className="secondary"
-                      onClick={async () => setSelectedJob(await rpc('job_read', { id: j.id, tail_lines: 120 }))}
+                      onClick={async () =>
+                        setSelectedJob(await rpc('job_read', { id: j.id, tail_lines: 120 }))
+                      }
                     >
                       Log
                     </button>
@@ -413,7 +537,10 @@ export function Monitor() {
             <h3>{tr('Recurring Schedules (Scheduler)', 'Lịch chạy định kỳ (Scheduler)')}</h3>
             <form className="schedule-form" onSubmit={(e) => void addSchedule(e)}>
               <input
-                placeholder={tr('Schedule name (e.g. Hourly build check)', 'Tên lịch (vd: Kiểm tra build hàng giờ)')}
+                placeholder={tr(
+                  'Schedule name (e.g. Hourly build check)',
+                  'Tên lịch (vd: Kiểm tra build hàng giờ)',
+                )}
                 value={schedName}
                 onChange={(e) => setSchedName(e.target.value)}
                 required
@@ -442,7 +569,9 @@ export function Monitor() {
               </button>
             </form>
             {!schedules.length ? (
-              <p className="muted">{tr('No recurring schedules yet.', 'Chưa có lịch chạy tự động nào.')}</p>
+              <p className="muted">
+                {tr('No recurring schedules yet.', 'Chưa có lịch chạy tự động nào.')}
+              </p>
             ) : (
               <div className="job-list">
                 {schedules.map((sc) => (
@@ -452,15 +581,28 @@ export function Monitor() {
                         {sc.name} <span className="role-pill">{sc.kind}</span>
                       </strong>
                       <small className="ellipsis">
-                        <code>{sc.target}</code> · {tr(`every ${sc.intervalMinutes} min · ${sc.runCount || 0} runs`, `mỗi ${sc.intervalMinutes} phút · đã chạy ${sc.runCount || 0} lần`)}
-                        {sc.lastStatus && sc.lastStatus !== 'idle' ? ` · ${tr('last', 'gần nhất')}: ${sc.lastStatus}` : ''}
+                        <code>{sc.target}</code> ·{' '}
+                        {tr(
+                          `every ${sc.intervalMinutes} min · ${sc.runCount || 0} runs`,
+                          `mỗi ${sc.intervalMinutes} phút · đã chạy ${sc.runCount || 0} lần`,
+                        )}
+                        {sc.lastStatus && sc.lastStatus !== 'idle'
+                          ? ` · ${tr('last', 'gần nhất')}: ${sc.lastStatus}`
+                          : ''}
                       </small>
                     </div>
                     <Switch
                       title={tr('Enable schedule ', 'Bật lịch ') + sc.name}
                       on={sc.enabled !== false}
                       toggle={async () => {
-                        await rpc('schedule_save', { root, item: { ...sc, enabled: sc.enabled === false, interval_minutes: sc.intervalMinutes } })
+                        await rpc('schedule_save', {
+                          root,
+                          item: {
+                            ...sc,
+                            enabled: sc.enabled === false,
+                            interval_minutes: sc.intervalMinutes,
+                          },
+                        })
                         void loadJobs()
                       }}
                     />

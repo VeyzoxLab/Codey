@@ -69,6 +69,21 @@ pub fn estimate_tools_tokens(tools: &[Value]) -> u64 {
     bytes.div_ceil(4)
 }
 
+// Exact provider + model keys allow custom endpoints to price their aliases.
+// Amounts are USD per million tokens. Overrides apply only to future calls.
+pub fn configured_cost(pricing: &Value, provider: &str, model: &str, usage: &TokenUsage) -> f64 {
+    let row = &pricing[provider][model];
+    let rate = |key: &str| {
+        row[key]
+            .as_f64()
+            .filter(|v| (0.0..=1_000_000.0).contains(v))
+    };
+    match (rate("input"), rate("output"), rate("cached")) {
+        (Some(input), Some(output), Some(cached)) => charge(usage, input, output, cached),
+        _ => estimate_cost_usd(provider, model, usage),
+    }
+}
+
 /// Approximate USD cost per call using published list-price tiers (USD per 1M tokens).
 /// Local providers always cost $0.0.
 pub fn estimate_cost_usd(provider: &str, model: &str, usage: &TokenUsage) -> f64 {
@@ -111,9 +126,14 @@ pub fn estimate_cost_usd(provider: &str, model: &str, usage: &TokenUsage) -> f64
     } else {
         (1.0, 3.0, 0.25)
     };
-    let uncached_in = usage.input_tokens.saturating_sub(usage.cached_tokens);
+    charge(usage, in_per_m, out_per_m, cached_per_m)
+}
+
+fn charge(usage: &TokenUsage, in_per_m: f64, out_per_m: f64, cached_per_m: f64) -> f64 {
+    let cached = usage.cached_tokens.min(usage.input_tokens);
+    let uncached_in = usage.input_tokens - cached;
     let cost = (uncached_in as f64 * in_per_m
-        + usage.cached_tokens as f64 * cached_per_m
+        + cached as f64 * cached_per_m
         + usage.output_tokens as f64 * out_per_m)
         / 1_000_000.0;
     (cost * 1_000_000.0).round() / 1_000_000.0
@@ -133,6 +153,21 @@ mod tests {
             estimated: false,
         };
         assert_eq!(estimate_cost_usd("ollama", "qwen3:8b", &u), 0.0);
+        let rates = json!({"custom":{"alias":{"input":2,"output":4,"cached":0.5}}});
+        assert_eq!(configured_cost(&rates, "custom", "alias", &u), 1.65);
+        assert_eq!(
+            configured_cost(&rates, "other", "alias", &u),
+            estimate_cost_usd("other", "alias", &u)
+        );
+        assert_eq!(
+            configured_cost(
+                &json!({"custom":{"alias":{"input":-1}}}),
+                "custom",
+                "alias",
+                &u
+            ),
+            estimate_cost_usd("custom", "alias", &u)
+        );
         let claude = estimate_cost_usd("anthropic", "claude-sonnet-4-6", &u);
         assert!((claude - (1.5 + 0.15 + 1.5)).abs() < 0.001);
         assert_eq!(estimate_tokens("abcd"), 1);

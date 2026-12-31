@@ -1091,6 +1091,7 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use axum::{Json, routing::post};
+    #[cfg(windows)]
     use std::path::Path;
 
     #[test]

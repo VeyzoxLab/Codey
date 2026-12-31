@@ -89,6 +89,31 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
         CREATE TABLE IF NOT EXISTS items(kind TEXT, id TEXT, data TEXT NOT NULL, secret BLOB, seq INTEGER, PRIMARY KEY(kind,id));
         CREATE TABLE IF NOT EXISTS init(k TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS thread_headers(
+            id TEXT PRIMARY KEY, summary TEXT NOT NULL, seq INTEGER, position INTEGER
+        );
+        CREATE TRIGGER IF NOT EXISTS thread_header_insert AFTER INSERT ON items
+        WHEN NEW.kind='threads' BEGIN
+            INSERT INTO thread_headers VALUES(
+                NEW.id,json_remove(NEW.data,'$.messages'),NEW.seq,NEW.rowid)
+                ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,
+                    seq=excluded.seq, position=excluded.position;
+        END;
+        CREATE TRIGGER IF NOT EXISTS thread_header_update AFTER UPDATE OF data ON items
+        WHEN NEW.kind='threads' BEGIN
+            INSERT INTO thread_headers VALUES(
+                NEW.id,json_remove(NEW.data,'$.messages'),NEW.seq,NEW.rowid)
+                ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,
+                    seq=excluded.seq, position=excluded.position;
+        END;
+        CREATE TRIGGER IF NOT EXISTS thread_header_delete AFTER DELETE ON items
+        WHEN OLD.kind='threads' BEGIN
+            DELETE FROM thread_headers WHERE id=OLD.id;
+        END;
+        INSERT OR IGNORE INTO thread_headers
+            SELECT id,json_remove(data,'$.messages'),seq,rowid FROM items
+            WHERE kind='threads' AND NOT EXISTS (SELECT 1 FROM init WHERE k='thread_headers_v1');
+        INSERT OR IGNORE INTO init(k) VALUES('thread_headers_v1');
         CREATE TABLE IF NOT EXISTS usage_log(
             id TEXT PRIMARY KEY,
             ts INTEGER NOT NULL,
@@ -318,6 +343,52 @@ impl Store {
             .map_err(err)?;
         Ok(count.max(0) as u64)
     }
+    // Keep message bodies and tool transcripts out of startup responses.
+    pub fn thread_index(&self) -> Res<Vec<Value>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db
+            .prepare("SELECT summary FROM thread_headers ORDER BY seq DESC,position DESC")
+            .map_err(err)?;
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .map(|row| {
+                let mut item: Value = serde_json::from_str(&row.map_err(err)?).map_err(err)?;
+                item["unloaded"] = json!(true);
+                item["messages"] = json!([]);
+                Ok(item)
+            })
+            .collect()
+    }
+
+    pub fn search_threads(&self, query: &str) -> Res<Vec<String>> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.db.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT items.id, json_extract(m.value,'$.content') FROM items,
+             json_each(items.data,'$.messages') m WHERE items.kind='threads'
+             AND m.type='object' ORDER BY items.id",
+            )
+            .map_err(err)?;
+        let mut rows = stmt.query([]).map_err(err)?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            if ids.last() != Some(&id)
+                && row
+                    .get::<_, Option<String>>(1)
+                    .map_err(err)?
+                    .is_some_and(|s| s.to_lowercase().contains(&needle))
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn query_usage(&self, since_ms: i64) -> Res<Value> {
         let db = self.db.lock().unwrap();
         let (
@@ -472,8 +543,7 @@ impl Store {
                  FROM usage_log
                  WHERE ts >= ?1
                  GROUP BY day
-                 ORDER BY day ASC
-                 LIMIT 60",
+                 ORDER BY day ASC",
             )
             .map_err(err)?;
         let daily: Vec<Value> = dstmt
@@ -681,6 +751,9 @@ impl Profile<'_> {
                 }
             }
             "threads" => {
+                if item["unloaded"] == true {
+                    return Err("Load the conversation before saving it.".into());
+                }
                 if self.find("projects", field(&item, "id"))?.is_some() {
                     return Err("Thread ID already used.".into());
                 }
@@ -730,10 +803,10 @@ impl Profile<'_> {
         {
             return Err("Task title is empty or too long".into());
         }
-        let secret = item
-            .as_object_mut()
-            .unwrap()
-            .remove("key")
+        // A memory key is a user-visible label, not a provider credential.
+        let secret = (kind != "memories")
+            .then(|| item.as_object_mut().unwrap().remove("key"))
+            .flatten()
             .and_then(|s| s.as_str().map(|s| s.trim().to_owned()))
             .filter(|s| !s.is_empty());
         let tx = self.db;
@@ -918,5 +991,80 @@ mod tests {
         );
         item["base"] = json!("https://two.example");
         assert!(db.save("accounts", item).is_err());
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn summary_preserves_history_and_unicode_search() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let row = store.save("threads",json!({"id":"fb3ec419-1750-4aaf-9fb1-c76dc18056fc","title":"Chat","messages":[{"content":"ĐIỆN","logs":["private"]}]})).unwrap();
+        let summary = store.thread_index().unwrap().pop().unwrap();
+        assert_eq!(summary["messages"], json!([]));
+        assert!(!summary.to_string().contains("private"));
+        assert!(store.save("threads", summary).is_err());
+        assert_eq!(
+            store.search_threads("điện").unwrap(),
+            vec!["fb3ec419-1750-4aaf-9fb1-c76dc18056fc"]
+        );
+        assert!(store.search_threads("private").unwrap().is_empty());
+        assert_eq!(
+            store
+                .get("threads", "fb3ec419-1750-4aaf-9fb1-c76dc18056fc")
+                .unwrap(),
+            row
+        );
+    }
+
+    #[test]
+    fn header_index_backfills_and_tracks_updates_and_deletion() {
+        let path = std::env::temp_dir().join(format!("codey-{}.sqlite", id()));
+        let key = id();
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE items(kind TEXT, id TEXT, data TEXT NOT NULL, secret BLOB, seq INTEGER, PRIMARY KEY(kind,id));").unwrap();
+            db.execute(
+                "INSERT INTO items(kind,id,data,seq) VALUES('threads',?1,?2,1)",
+                params![
+                    key,
+                    json!({"id":key,"title":"old","messages":[{"content":"retain"}]}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+        {
+            let db = Store::open(&path).unwrap();
+            assert_eq!(db.thread_index().unwrap()[0]["title"], "old");
+            let mut item = db.get("threads", &key).unwrap();
+            item["title"] = json!("new");
+            db.save("threads", item).unwrap();
+            assert_eq!(db.thread_index().unwrap()[0]["title"], "new");
+            db.delete("threads", &key).unwrap();
+            assert!(db.thread_index().unwrap().is_empty());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn daily_usage_includes_more_than_sixty_days() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        for day in 1_i64..=90 {
+            store
+                .log_usage(&json!({"ts":day*86_400_000,"input_tokens":day}))
+                .unwrap();
+        }
+        let stats = store.query_usage(0).unwrap();
+        assert_eq!(stats["daily"].as_array().unwrap().len(), 90);
+        assert_eq!(stats["daily"][89]["tokens"], 90);
+        assert_eq!(
+            store.query_usage(90 * 86_400_000).unwrap()["daily"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

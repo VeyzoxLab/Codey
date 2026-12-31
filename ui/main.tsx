@@ -237,10 +237,29 @@ function Sidebar({ current, collapse }: { current: string; collapse: () => void 
   )
 }
 function SearchDialog({ context = false }: { context?: boolean }) {
-  const { data, blood, nav, popup, compose, mode } = useApp()
+  const { data, blood, nav, popup, compose, mode, toast } = useApp()
   const [q, setQ] = useState('')
   const [idx, setIdx] = useState(0)
   const query = q.trim().toLocaleLowerCase()
+  const [hits, setHits] = useState<string[]>([])
+  useEffect(() => {
+    setHits([])
+    if (context || !query) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      void rpc('thread_search', { query })
+        .then((ids) => {
+          if (active) setHits(ids)
+        })
+        .catch((e) => {
+          if (active) toast(message(e))
+        })
+    }, 180)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [query, context, toast])
   const match = (s: string) => s.toLocaleLowerCase().includes(query)
   const rankText = (text: string) => {
     if (!query) return 0
@@ -258,7 +277,11 @@ function SearchDialog({ context = false }: { context?: boolean }) {
   const threads = context
     ? []
     : data.threads
-        .filter((t) => match(t.title + ' ' + t.messages.map((m: Row) => m.content).join(' ')))
+        .filter(
+          (t) =>
+            match(t.title) ||
+            (t.unloaded ? hits.includes(t.id) : t.messages.some((m: Row) => match(m.content || ''))),
+        )
         .sort((a, b) => rankText(b.title) - rankText(a.title))
   const quickActions = context
     ? []
@@ -652,7 +675,36 @@ function Application({ initial }: { initial: Data }) {
   const score = (t: Row) =>
     rank(t.priority, t.date ? (Date.parse(t.date) - day) / 86400000 : 366, Number(t.done))
   const ordered = [...scopedTasks].sort((a, b) => score(b) - score(a))
+  const navigation = useRef(0)
+  async function hydrate(item: Row) {
+    const loaded = await serialized('threads' + item.id, () => rpc('thread_get', { id: item.id }))
+    const d = latest.current
+    const index = d.threads.findIndex((t) => t.id === item.id)
+    if (index < 0) return
+    if (!d.threads[index].unloaded) return d.threads[index]
+    const last = loaded.messages.at(-1)
+    if (last?.pending) {
+      last.pending = false
+      last.error = tr(
+        'Session was interrupted when the app closed. You can retry.',
+        'Phiên bị ngắt khi đóng ứng dụng. Bạn có thể thử lại.',
+      )
+    }
+    const threads = d.threads.slice()
+    threads[index] = loaded
+    update({ ...d, threads })
+    return loaded
+  }
   function popup(type?: string, item?: Row, extra?: string) {
+    const token = ++navigation.current
+    if (type === 'thread' && item?.unloaded) {
+      void hydrate(item)
+        .then((t) => {
+          if (t && token === navigation.current) setModal({ type, item: t, extra })
+        })
+        .catch((e) => toast(message(e)))
+      return
+    }
     setModal(type ? { type, item, extra } : undefined)
   }
   function update(next: Data) {
@@ -691,7 +743,7 @@ function Application({ initial }: { initial: Data }) {
     syncingRef.current = false
     setSyncing(false)
     setSyncError('')
-    const { cloud, tasks, settings } = await rpc('load')
+    const { cloud, tasks, settings } = await rpc('load', { summary: true })
     if (generation !== syncGeneration.current) return
     if (latest.current.cloud?.scope !== cloud?.scope) {
       setTag('')
@@ -763,6 +815,11 @@ function Application({ initial }: { initial: Data }) {
       item = { ...item, projectId: project.id }
     }
     return serialized(kind + item.id, async () => {
+      if (kind === 'threads' && item.unloaded) {
+        const full = await rpc('thread_get', { id: item.id })
+        // Bulk archive and restore operate on index entries, never empty transcripts.
+        item = { ...full, archived: item.archived, pinned: item.pinned }
+      }
       const saved = await rpc('save', { kind, item, scope })
       if ((kind !== 'tasks' && kind !== 'settings') || (latest.current.cloud?.scope || '') === scope)
         put(kind, saved)
@@ -848,6 +905,16 @@ function Application({ initial }: { initial: Data }) {
     }
   }
   function nav(p: Page, id = '', board = project?.id || '') {
+    const target = p === 'chat' && latest.current.threads.find((t) => t.id === id)
+    if (target && target.unloaded) {
+      const token = ++navigation.current
+      void hydrate(target)
+        .then((t) => {
+          if (t && token === navigation.current) nav(p, id, board)
+        })
+        .catch((e) => toast(message(e)))
+      return
+    }
     setBoardProject(p === 'tasks' ? board : '')
     setDeferred('')
     setNotice('')
@@ -1336,21 +1403,11 @@ function Application({ initial }: { initial: Data }) {
   )
 }
 const root = createRoot(document.getElementById('root')!)
-rpc('load')
+rpc('load', { summary: true })
   .then((d: Data) => {
     d.projects ??= []
     d.projectTasks ??= []
     setUiLang(d.settings?.uiLanguage)
-    for (const thread of d.threads) {
-      const last = thread.messages.at(-1)
-      if (last?.pending) {
-        last.pending = false
-        last.error = tr(
-          'Session was interrupted when the app closed. You can retry.',
-          'Phiên bị ngắt khi đóng ứng dụng. Bạn có thể thử lại.',
-        )
-      }
-    }
     root.render(<Application initial={d} />)
   })
   .catch((e) => root.render(<div className="page">{message(e)}</div>))

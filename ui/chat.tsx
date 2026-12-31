@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useLayoutEffect } from 'react'
+import { useState, useEffect, useRef, useLayoutEffect, useMemo } from 'react'
 import {
   Paperclip,
   Plus,
@@ -229,15 +229,18 @@ export function Composer({
     }
   }
   const activeThread = current ? data.threads.find((t) => t.id === current) : undefined
-  const contextPct =
-    activeThread && activeThread.messages.length
-      ? blood.context_health(
-          JSON.stringify(activeThread.messages).length,
-          20_000_000,
-          activeThread.messages.length,
-          40,
-        )
-      : 0
+  const contextPct = useMemo(
+    () =>
+      activeThread && activeThread.messages.length
+        ? blood.context_health(
+            JSON.stringify(activeThread.messages).length,
+            20_000_000,
+            activeThread.messages.length,
+            40,
+          )
+        : 0,
+    [activeThread?.messages, blood],
+  )
   function command(cmd: string) {
     setMenu('')
     if (cmd === '/today' || cmd === '/todo') {
@@ -1160,6 +1163,14 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
     if (follow.current) d.scrollTop = d.scrollHeight
   }, [thread])
   const all: EventData[] = thread.messages
+  const [pageSize, setPageSize] = useState(60)
+  const start = Math.max(0, all.length - pageSize)
+  const previousHeight = useRef(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el && previousHeight.current) el.scrollTop += el.scrollHeight - previousHeight.current
+    previousHeight.current = 0
+  }, [pageSize])
   const copy = useCallback(
     async (text: string) => {
       await navigator.clipboard.writeText(text)
@@ -1178,7 +1189,20 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
       }}
     >
       <div className="conversation">
-        {all.map((m, i) => {
+        {start > 0 && (
+          <button
+            className="secondary"
+            onClick={() => {
+              follow.current = false
+              previousHeight.current = ref.current?.scrollHeight || 0
+              setPageSize((n) => n + 60)
+            }}
+          >
+            {tr('Show earlier messages', 'Xem tin nhắn trước')}
+          </button>
+        )}
+        {all.slice(start).map((m, offset) => {
+          const i = start + offset
           const user = m.role === 'user'
           const plan = Array.from(
             (m.content as string).matchAll(/^\s*[-*]\s+\[ \]\s+(.+)/gm),
@@ -1352,9 +1376,7 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
               )}
               {m.warnings?.some((w: EventData) => w.kind === 'context_compacted') && (
                 <div className="verify-strip">
-                  <span className="status-pill">
-                    {tr('Context compacted', 'Đã nén ngữ cảnh')}
-                  </span>
+                  <span className="status-pill">{tr('Context compacted', 'Đã nén ngữ cảnh')}</span>
                 </div>
               )}
               {m.checkpoint && (

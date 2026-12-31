@@ -850,8 +850,30 @@ fn write_patch_file(
     }))
 }
 
+// Keep the audit trail. Undo checks for intervening edits and commits the
+// restored bytes and undone_at together. Continue after individual conflicts.
+fn rollback_patch(home: &Path, root: &Path, applied: &[(PathBuf, String)]) -> String {
+    if applied.is_empty() {
+        return "No earlier files were changed.".into();
+    }
+    let mut failures = Vec::new();
+    for (path, id) in applied.iter().rev() {
+        if let Err(error) = undo(home, root, id) {
+            failures.push(format!("{} (change {id}): {error}", path.display()));
+        }
+    }
+    if failures.is_empty() {
+        "Earlier files were restored.".into()
+    } else {
+        format!(
+            "Rollback incomplete. Review retained history for {}",
+            failures.join("; ")
+        )
+    }
+}
+
 /// Apply every file in the patch after re-verifying all snapshots. If a later
-/// file fails, earlier files and their history rows are restored.
+/// file fails, undo earlier changes and report any conflicts.
 pub fn apply_patch_with_subagent(
     home: &Path,
     draft: &PatchDraft,
@@ -869,7 +891,7 @@ pub fn apply_patch_with_subagent(
             ));
         }
     }
-    let mut applied: Vec<(&PatchFile, Option<String>)> = Vec::new();
+    let mut applied = Vec::new();
     let mut files_json = Vec::new();
     let mut changes = Vec::new();
     let mut added = 0i64;
@@ -885,24 +907,14 @@ pub fn apply_patch_with_subagent(
                     removed += file.diff.removed as i64;
                 }
                 files_json.push(value);
-                applied.push((file, change_id));
+                if let Some(id) = change_id {
+                    applied.push((file.path.clone(), id));
+                }
             }
             Err(error) => {
-                for (previous, change_id) in applied.iter().rev() {
-                    let _ = workspace::replace(
-                        &draft.root,
-                        &previous.path,
-                        previous.after.as_deref(),
-                        previous.before.as_deref(),
-                    );
-                    if let Some(change_id) = change_id
-                        && let Ok(db) = open(home)
-                    {
-                        let _ = db.execute("DELETE FROM edits WHERE id=?1", [change_id]);
-                    }
-                }
+                let recovery = rollback_patch(home, &draft.root, &applied);
                 return Err(format!(
-                    "apply_patch failed for {}: {error}. Earlier files were restored.",
+                    "apply_patch failed for {}: {error}. {recovery}",
                     file.path.display()
                 ));
             }
@@ -1173,6 +1185,32 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.home).unwrap();
         }
+    }
+
+    #[test]
+    fn rollback_reports_conflicts_and_continues_without_losing_history() {
+        let f = Fixture::new();
+        let first = f.edit("ours");
+        let other = capture(&f.root, &json!({"path":"other.txt","content":"new"})).unwrap();
+        let saved = apply(&f.home, &other, "test").unwrap();
+        let second = saved["change"]["id"].as_str().unwrap().to_owned();
+        fs::write(f.root.join("other.txt"), "external").unwrap();
+        let report = rollback_patch(
+            &f.home,
+            &f.root,
+            &[
+                ("test.txt".into(), first.clone()),
+                ("other.txt".into(), second.clone()),
+            ],
+        );
+        assert!(report.contains("incomplete") && report.contains("other.txt"));
+        assert!(!f.root.join("test.txt").exists());
+        assert_eq!(
+            fs::read_to_string(f.root.join("other.txt")).unwrap(),
+            "external"
+        );
+        assert_eq!(detail(&f.home, &f.root, &first).unwrap()["undone"], true);
+        assert_eq!(detail(&f.home, &f.root, &second).unwrap()["undone"], false);
     }
 
     #[test]
