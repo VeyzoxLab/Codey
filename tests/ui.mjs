@@ -202,6 +202,9 @@ try {
   await shot('sync-options')
   await page.locator('.settings-nav').getByText('Data').click()
   const before = await loaded()
+  const fallbackAccount = before.accounts[0].id
+  const fallbackModel = 'example/long-model-name-for-a-backup-2026'
+  assert.equal(fallbackAccount.length, 36)
   await page.locator('#settings-data input[type=file]').setInputFiles({
     name: 'backup.json',
     mimeType: 'application/json',
@@ -216,6 +219,8 @@ try {
           },
         ],
         settings: {
+          fallbackAccount,
+          fallbackModel,
           approvalPolicy: 'auto_edit',
           loadProjectRules: false,
           rememberDrafts: false,
@@ -233,6 +238,8 @@ try {
     '77bf687a-ab45-43f2-a894-c3627f008431',
   )
   assert.equal(after.settings.name, 'An')
+  assert.equal(after.settings.fallbackAccount, fallbackAccount)
+  assert.equal(after.settings.fallbackModel, fallbackModel)
   for (const key of ['approvalPolicy', 'loadProjectRules', 'rememberDrafts', 'disabled'])
     assert.deepEqual(after.settings[key], before.settings[key])
   assert.deepEqual(after.drafts, before.drafts)

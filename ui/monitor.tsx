@@ -98,10 +98,7 @@ export function Monitor() {
       String(r.error).toLowerCase().includes(q)
     )
   })
-  const maxModelTokens = Math.max(
-    1,
-    ...byModel.map((m) => (m.inputTokens || 0) + (m.outputTokens || 0)),
-  )
+  const maxModelTokens = Math.max(1, ...byModel.map((m) => (m.inputTokens || 0) + (m.outputTokens || 0)))
 
   function exportJson() {
     const url = URL.createObjectURL(
@@ -145,7 +142,11 @@ export function Monitor() {
           {tr('Monitor & Usage', 'Giám sát & Mức sử dụng')}
         </h1>
         <div className="actions">
-          <button type="button" className="secondary" onClick={() => void (tab === 'jobs' ? loadJobs() : loadUsage())}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => void (tab === 'jobs' ? loadJobs() : loadUsage())}
+          >
             <RefreshCw size={14} className={loading ? 'spin' : ''} />
             {tr('Refresh', 'Làm mới')}
           </button>
@@ -211,15 +212,18 @@ export function Monitor() {
               <small>{tr('Total tokens used', 'Tổng token đã dùng')}</small>
               <strong>{fmtNum(totals.totalTokens || 0)}</strong>
               <span>
-                {tr('In', 'Vào')} {fmtNum(totals.inputTokens || 0)} · {tr('Out', 'Ra')} {fmtNum(totals.outputTokens || 0)}
+                {tr('In', 'Vào')} {fmtNum(totals.inputTokens || 0)} · {tr('Out', 'Ra')}{' '}
+                {fmtNum(totals.outputTokens || 0)}
               </span>
             </div>
             <div className="kpi-card">
               <small>{tr('Estimated cost', 'Chi phí ước tính')}</small>
               <strong>{fmtCost(totals.estCostUsd || 0)}</strong>
               <span>
-                Cache {fmtNum(totals.cachedTokens || 0)} · {tr('Reasoning', 'Suy luận')} {fmtNum(totals.reasoningTokens || 0)}
-                {totals.estimatedCalls > 0 && ` · ${tr('Estimated', 'Ước tính')} ${totals.estimatedCalls}`}
+                Cache {fmtNum(totals.cachedTokens || 0)} · {tr('Reasoning', 'Suy luận')}{' '}
+                {fmtNum(totals.reasoningTokens || 0)}
+                {totals.estimatedCalls > 0 &&
+                  ` · ${tr('Estimated', 'Ước tính')} ${totals.estimatedCalls}`}
               </span>
             </div>
             <div className="kpi-card">
@@ -243,7 +247,12 @@ export function Monitor() {
           <section className="settings-card">
             <h3>{tr('Breakdown by Model', 'Phân bổ theo Mô hình')}</h3>
             {!byModel.length ? (
-              <p className="muted">{tr('No model calls in this time range.', 'Chưa có lượt gọi mô hình nào trong khoảng thời gian này.')}</p>
+              <p className="muted">
+                {tr(
+                  'No model calls in this time range.',
+                  'Chưa có lượt gọi mô hình nào trong khoảng thời gian này.',
+                )}
+              </p>
             ) : (
               <div className="monitor-bars">
                 {byModel.map((m) => {
@@ -256,7 +265,8 @@ export function Monitor() {
                           {m.model} <small>({m.provider})</small>
                         </strong>
                         <span>
-                          {fmtNum(total)} tok · {fmtCost(m.estCostUsd || 0)} · {m.calls} {tr('calls', 'lượt')}
+                          {fmtNum(total)} tok · {fmtCost(m.estCostUsd || 0)} · {m.calls}{' '}
+                          {tr('calls', 'lượt')}
                         </span>
                       </div>
                       <div className="bar-track">
@@ -306,7 +316,12 @@ export function Monitor() {
           <section className="settings-card">
             <h3>{tr('Daily Usage', 'Mức sử dụng theo ngày')}</h3>
             {!daily.length ? (
-              <p className="muted">{tr('No daily usage in this time range.', 'Chưa có dữ liệu theo ngày trong khoảng thời gian này.')}</p>
+              <p className="muted">
+                {tr(
+                  'No daily usage in this time range.',
+                  'Chưa có dữ liệu theo ngày trong khoảng thời gian này.',
+                )}
+              </p>
             ) : (
               <div className="monitor-table-wrap">
                 <table className="monitor-table">
@@ -370,7 +385,9 @@ export function Monitor() {
       {tab === 'audit' && (
         <section className="settings-card">
           <div className="flex">
-            <h3>{tr('Tool Call Log', 'Nhật ký gọi công cụ')} ({recentTools.length})</h3>
+            <h3>
+              {tr('Tool Call Log', 'Nhật ký gọi công cụ')} ({recentTools.length})
+            </h3>
             <div className="audit-search">
               <Search size={14} />
               <input
@@ -382,7 +399,9 @@ export function Monitor() {
             </div>
           </div>
           {!recentTools.length ? (
-            <p className="muted">{tr('No tool audit entries yet.', 'Chưa có bản ghi nhật ký công cụ.')}</p>
+            <p className="muted">
+              {tr('No tool audit entries yet.', 'Chưa có bản ghi nhật ký công cụ.')}
+            </p>
           ) : (
             <div className="audit-list">
               {recentTools.map((r) => (
@@ -404,7 +423,11 @@ export function Monitor() {
                   </summary>
                   <div className="audit-detail">
                     <pre>{r.argsPreview}</pre>
-                    {r.artifactId && <small>Artifact: <code>{r.artifactId}</code></small>}
+                    {r.artifactId && (
+                      <small>
+                        Artifact: <code>{r.artifactId}</code>
+                      </small>
+                    )}
                     {r.error && <div className="error">{r.error}</div>}
                   </div>
                 </details>
@@ -418,10 +441,17 @@ export function Monitor() {
         <>
           <section className="settings-card">
             <div className="flex">
-              <h3>{tr('Background Jobs', 'Job chạy nền')} ({jobs.length})</h3>
+              <h3>
+                {tr('Background Jobs', 'Job chạy nền')} ({jobs.length})
+              </h3>
             </div>
             {!jobs.length ? (
-              <p className="muted">{tr('No running or recent background jobs.', 'Chưa có job nền nào đang chạy hoặc gần đây.')}</p>
+              <p className="muted">
+                {tr(
+                  'No running or recent background jobs.',
+                  'Chưa có job nền nào đang chạy hoặc gần đây.',
+                )}
+              </p>
             ) : (
               <div className="job-list">
                 {jobs.map((j) => (
@@ -429,7 +459,12 @@ export function Monitor() {
                     <div className="stack grow">
                       <div className="flex">
                         <strong className="ellipsis">{j.label}</strong>
-                        <span className={'status-pill ' + (j.status === 'done' ? 'ok' : j.status === 'running' ? 'running' : 'err')}>
+                        <span
+                          className={
+                            'status-pill ' +
+                            (j.status === 'done' ? 'ok' : j.status === 'running' ? 'running' : 'err')
+                          }
+                        >
                           {j.status}
                         </span>
                       </div>
@@ -441,7 +476,9 @@ export function Monitor() {
                     <button
                       type="button"
                       className="secondary"
-                      onClick={async () => setSelectedJob(await rpc('job_read', { id: j.id, tail_lines: 120 }))}
+                      onClick={async () =>
+                        setSelectedJob(await rpc('job_read', { id: j.id, tail_lines: 120 }))
+                      }
                     >
                       Log
                     </button>
@@ -480,7 +517,10 @@ export function Monitor() {
             <h3>{tr('Recurring Schedules (Scheduler)', 'Lịch chạy định kỳ (Scheduler)')}</h3>
             <form className="schedule-form" onSubmit={(e) => void addSchedule(e)}>
               <input
-                placeholder={tr('Schedule name (e.g. Hourly build check)', 'Tên lịch (vd: Kiểm tra build hàng giờ)')}
+                placeholder={tr(
+                  'Schedule name (e.g. Hourly build check)',
+                  'Tên lịch (vd: Kiểm tra build hàng giờ)',
+                )}
                 value={schedName}
                 onChange={(e) => setSchedName(e.target.value)}
                 required
@@ -509,7 +549,9 @@ export function Monitor() {
               </button>
             </form>
             {!schedules.length ? (
-              <p className="muted">{tr('No recurring schedules yet.', 'Chưa có lịch chạy tự động nào.')}</p>
+              <p className="muted">
+                {tr('No recurring schedules yet.', 'Chưa có lịch chạy tự động nào.')}
+              </p>
             ) : (
               <div className="job-list">
                 {schedules.map((sc) => (
@@ -519,15 +561,28 @@ export function Monitor() {
                         {sc.name} <span className="role-pill">{sc.kind}</span>
                       </strong>
                       <small className="ellipsis">
-                        <code>{sc.target}</code> · {tr(`every ${sc.intervalMinutes} min · ${sc.runCount || 0} runs`, `mỗi ${sc.intervalMinutes} phút · đã chạy ${sc.runCount || 0} lần`)}
-                        {sc.lastStatus && sc.lastStatus !== 'idle' ? ` · ${tr('last', 'gần nhất')}: ${sc.lastStatus}` : ''}
+                        <code>{sc.target}</code> ·{' '}
+                        {tr(
+                          `every ${sc.intervalMinutes} min · ${sc.runCount || 0} runs`,
+                          `mỗi ${sc.intervalMinutes} phút · đã chạy ${sc.runCount || 0} lần`,
+                        )}
+                        {sc.lastStatus && sc.lastStatus !== 'idle'
+                          ? ` · ${tr('last', 'gần nhất')}: ${sc.lastStatus}`
+                          : ''}
                       </small>
                     </div>
                     <Switch
                       title={tr('Enable schedule ', 'Bật lịch ') + sc.name}
                       on={sc.enabled !== false}
                       toggle={async () => {
-                        await rpc('schedule_save', { root, item: { ...sc, enabled: sc.enabled === false, interval_minutes: sc.intervalMinutes } })
+                        await rpc('schedule_save', {
+                          root,
+                          item: {
+                            ...sc,
+                            enabled: sc.enabled === false,
+                            interval_minutes: sc.intervalMinutes,
+                          },
+                        })
                         void loadJobs()
                       }}
                     />

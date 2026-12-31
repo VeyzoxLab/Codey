@@ -1352,9 +1352,7 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
               )}
               {m.warnings?.some((w: EventData) => w.kind === 'context_compacted') && (
                 <div className="verify-strip">
-                  <span className="status-pill">
-                    {tr('Context compacted', 'Đã nén ngữ cảnh')}
-                  </span>
+                  <span className="status-pill">{tr('Context compacted', 'Đã nén ngữ cảnh')}</span>
                 </div>
               )}
               {m.checkpoint && (

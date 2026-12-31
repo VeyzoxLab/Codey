@@ -408,8 +408,7 @@ const normalizeSection = (value?: string): SettingsSection =>
   sectionIds.includes(value as SettingsSection) ? (value as SettingsSection) : 'account'
 
 export function Settings({ initial }: { initial?: string }) {
-  const { data, blood, settings, popup, toast, nav, jobs, save, remove, setSettingsSection } =
-    useApp()
+  const { data, blood, settings, popup, toast, nav, jobs, save, remove, setSettingsSection } = useApp()
   const cfg = data.settings
   const [text, setText] = useState(cfg.instructions || '')
   const [name, setName] = useState(cfg.name || '')
@@ -656,6 +655,7 @@ export function Settings({ initial }: { initial?: string }) {
       const threadIds = new Set(data.threads.map((t) => t.id))
       let addedTasks = 0,
         addedThreads = 0
+      let missingFallback = false
       // Restoring a backup must never silently grant access to a local folder.
       const projectIds = new Set(data.projects.map((p) => p.id))
       if (Array.isArray(parsed.projects)) {
@@ -793,12 +793,7 @@ export function Settings({ initial }: { initial?: string }) {
         for (const k of allow) {
           const v = parsed.settings[k]
           if (numeric[k]) {
-            if (
-              typeof v === 'number' &&
-              Number.isFinite(v) &&
-              v >= numeric[k][0] &&
-              v <= numeric[k][1]
-            )
+            if (typeof v === 'number' && Number.isFinite(v) && v >= numeric[k][0] && v <= numeric[k][1])
               patch[k] = v
           } else if (booleans.includes(k)) {
             if (typeof v === 'boolean') patch[k] = v
@@ -808,6 +803,19 @@ export function Settings({ initial }: { initial?: string }) {
             if (['ask', 'auto_review', 'turbo'].includes(v)) patch[k] = v
           } else if (k === 'mcpDeferredTools') {
             if (['auto', 'always', 'never'].includes(v)) patch[k] = v
+          } else if (k === 'fallbackAccount') {
+            if (typeof v === 'string' && (!v || /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(v))) {
+              patch[k] = v
+              missingFallback = !!v && !data.accounts.some((a: Row) => a.id === v)
+            }
+          } else if (k === 'fallbackModel') {
+            if (
+              typeof v === 'string' &&
+              new TextEncoder().encode(v).length <= 512 &&
+              !/\p{Cc}/u.test(v) &&
+              !v.trim().startsWith('-')
+            )
+              patch[k] = v
           } else if (typeof v === 'string' && (k !== 'defaultMode' || Object.hasOwn(modes, v))) {
             patch[k] = v.slice(0, k === 'instructions' ? 6000 : 32)
           }
@@ -818,7 +826,13 @@ export function Settings({ initial }: { initial?: string }) {
         tr(
           `Imported ${addedTasks} tasks and ${addedThreads} chats`,
           `Đã nhập ${addedTasks} việc và ${addedThreads} cuộc chat`,
-        ),
+        ) +
+          (missingFallback
+            ? tr(
+                '. Select a fallback account on this device.',
+                '. Hãy chọn lại tài khoản dự phòng trên thiết bị này.',
+              )
+            : ''),
       )
     } catch (e) {
       toast(message(e))
@@ -931,136 +945,136 @@ export function Settings({ initial }: { initial?: string }) {
                 title={tr('General & appearance', 'Chung & giao diện')}
                 desc={activeGroup.desc}
               />
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('App language', 'Ngôn ngữ ứng dụng')}</strong>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('App language', 'Ngôn ngữ ứng dụng')}</strong>
+                </div>
+                <select
+                  aria-label={tr('App language', 'Ngôn ngữ ứng dụng')}
+                  value={cfg.uiLanguage === 'vi' ? 'vi' : 'en'}
+                  onChange={(e) =>
+                    void apply(
+                      { uiLanguage: e.target.value },
+                      e.target.value === 'vi' ? 'Đã chuyển sang Tiếng Việt' : 'Switched to English',
+                    )
+                  }
+                >
+                  <option value="en">English</option>
+                  <option value="vi">Tiếng Việt</option>
+                </select>
               </div>
-              <select
-                aria-label={tr('App language', 'Ngôn ngữ ứng dụng')}
-                value={cfg.uiLanguage === 'vi' ? 'vi' : 'en'}
-                onChange={(e) =>
-                  void apply(
-                    { uiLanguage: e.target.value },
-                    e.target.value === 'vi' ? 'Đã chuyển sang Tiếng Việt' : 'Switched to English',
-                  )
-                }
-              >
-                <option value="en">English</option>
-                <option value="vi">Tiếng Việt</option>
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Theme', 'Giao diện')}</strong>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Theme', 'Giao diện')}</strong>
+                </div>
+                <select
+                  aria-label={tr('Theme', 'Giao diện')}
+                  value={cfg.theme || 'dark'}
+                  onChange={(e) =>
+                    apply({ theme: e.target.value }, tr('Theme updated', 'Đã cập nhật giao diện'))
+                  }
+                >
+                  <option value="dark">{tr('Dark', 'Tối')}</option>
+                  <option value="light">{tr('Light', 'Sáng')}</option>
+                  <option value="system">{tr('System', 'Theo hệ thống')}</option>
+                </select>
               </div>
-              <select
-                aria-label={tr('Theme', 'Giao diện')}
-                value={cfg.theme || 'dark'}
-                onChange={(e) =>
-                  apply({ theme: e.target.value }, tr('Theme updated', 'Đã cập nhật giao diện'))
-                }
-              >
-                <option value="dark">{tr('Dark', 'Tối')}</option>
-                <option value="light">{tr('Light', 'Sáng')}</option>
-                <option value="system">{tr('System', 'Theo hệ thống')}</option>
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('AI response language', 'Ngôn ngữ trả lời của AI')}</strong>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('AI response language', 'Ngôn ngữ trả lời của AI')}</strong>
+                </div>
+                <select
+                  aria-label={tr('AI response language', 'Ngôn ngữ trả lời của AI')}
+                  value={cfg.responseLanguage || 'auto'}
+                  onChange={(e) => apply({ responseLanguage: e.target.value })}
+                >
+                  <option value="auto">{tr('Auto', 'Tự động')}</option>
+                  <option value="en">English</option>
+                  <option value="vi">Tiếng Việt</option>
+                  <option value="zh">中文</option>
+                  <option value="ja">日本語</option>
+                  <option value="ko">한국어</option>
+                </select>
               </div>
-              <select
-                aria-label={tr('AI response language', 'Ngôn ngữ trả lời của AI')}
-                value={cfg.responseLanguage || 'auto'}
-                onChange={(e) => apply({ responseLanguage: e.target.value })}
-              >
-                <option value="auto">{tr('Auto', 'Tự động')}</option>
-                <option value="en">English</option>
-                <option value="vi">Tiếng Việt</option>
-                <option value="zh">中文</option>
-                <option value="ja">日本語</option>
-                <option value="ko">한국어</option>
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Default mode for new chats', 'Chế độ mặc định cho chat mới')}</strong>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Default mode for new chats', 'Chế độ mặc định cho chat mới')}</strong>
+                </div>
+                <select
+                  aria-label={tr('Default mode for new chats', 'Chế độ mặc định cho chat mới')}
+                  value={cfg.defaultMode || 'agent'}
+                  onChange={(e) => apply({ defaultMode: e.target.value as Mode })}
+                >
+                  {(Object.keys(modes) as Mode[]).map((m) => (
+                    <option key={m} value={m}>
+                      {modeLabel(m)}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <select
-                aria-label={tr('Default mode for new chats', 'Chế độ mặc định cho chat mới')}
-                value={cfg.defaultMode || 'agent'}
-                onChange={(e) => apply({ defaultMode: e.target.value as Mode })}
-              >
-                {(Object.keys(modes) as Mode[]).map((m) => (
-                  <option key={m} value={m}>
-                    {modeLabel(m)}
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Send shortcut', 'Phím gửi tin nhắn')}</strong>
+                </div>
+                <select
+                  aria-label={tr('Send shortcut', 'Phím gửi tin nhắn')}
+                  value={cfg.sendKey || 'enter'}
+                  onChange={(e) => apply({ sendKey: e.target.value })}
+                >
+                  <option value="enter">
+                    {tr('Enter sends · Shift+Enter new line', 'Enter gửi · Shift+Enter xuống dòng')}
                   </option>
-                ))}
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Send shortcut', 'Phím gửi tin nhắn')}</strong>
+                  <option value="ctrlEnter">
+                    {tr('Ctrl+Enter sends · Enter new line', 'Ctrl+Enter gửi · Enter xuống dòng')}
+                  </option>
+                </select>
               </div>
-              <select
-                aria-label={tr('Send shortcut', 'Phím gửi tin nhắn')}
-                value={cfg.sendKey || 'enter'}
-                onChange={(e) => apply({ sendKey: e.target.value })}
-              >
-                <option value="enter">
-                  {tr('Enter sends · Shift+Enter new line', 'Enter gửi · Shift+Enter xuống dòng')}
-                </option>
-                <option value="ctrlEnter">
-                  {tr('Ctrl+Enter sends · Enter new line', 'Ctrl+Enter gửi · Enter xuống dòng')}
-                </option>
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Interface font size', 'Cỡ chữ giao diện')}</strong>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Interface font size', 'Cỡ chữ giao diện')}</strong>
+                </div>
+                <select
+                  aria-label={tr('Interface font size', 'Cỡ chữ giao diện')}
+                  value={cfg.fontScale || 'normal'}
+                  onChange={(e) =>
+                    apply({ fontScale: e.target.value }, tr('Font size updated', 'Đã cập nhật cỡ chữ'))
+                  }
+                >
+                  <option value="compact">{tr('Compact (13px)', 'Nhỏ gọn (13px)')}</option>
+                  <option value="normal">{tr('Standard (14px)', 'Tiêu chuẩn (14px)')}</option>
+                  <option value="large">{tr('Large (15.5px)', 'Lớn (15.5px)')}</option>
+                </select>
               </div>
-              <select
-                aria-label={tr('Interface font size', 'Cỡ chữ giao diện')}
-                value={cfg.fontScale || 'normal'}
-                onChange={(e) =>
-                  apply({ fontScale: e.target.value }, tr('Font size updated', 'Đã cập nhật cỡ chữ'))
-                }
-              >
-                <option value="compact">{tr('Compact (13px)', 'Nhỏ gọn (13px)')}</option>
-                <option value="normal">{tr('Standard (14px)', 'Tiêu chuẩn (14px)')}</option>
-                <option value="large">{tr('Large (15.5px)', 'Lớn (15.5px)')}</option>
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Chat width', 'Độ rộng khung chat')}</strong>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Chat width', 'Độ rộng khung chat')}</strong>
+                </div>
+                <select
+                  aria-label={tr('Chat width', 'Độ rộng khung chat')}
+                  value={cfg.chatWidth || 'standard'}
+                  onChange={(e) =>
+                    apply(
+                      { chatWidth: e.target.value },
+                      tr('Chat width updated', 'Đã cập nhật độ rộng chat'),
+                    )
+                  }
+                >
+                  <option value="standard">{tr('Standard (744px)', 'Tiêu chuẩn (744px)')}</option>
+                  <option value="wide">{tr('Wide (960px)', 'Rộng (960px)')}</option>
+                </select>
               </div>
-              <select
-                aria-label={tr('Chat width', 'Độ rộng khung chat')}
-                value={cfg.chatWidth || 'standard'}
-                onChange={(e) =>
-                  apply(
-                    { chatWidth: e.target.value },
-                    tr('Chat width updated', 'Đã cập nhật độ rộng chat'),
-                  )
-                }
-              >
-                <option value="standard">{tr('Standard (744px)', 'Tiêu chuẩn (744px)')}</option>
-                <option value="wide">{tr('Wide (960px)', 'Rộng (960px)')}</option>
-              </select>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Default workspace folder', 'Thư mục làm việc mặc định')}</strong>
-                <small className="ellipsis">
-                  {cfg.root || tr('No folder selected', 'Chưa chọn thư mục')}
-                </small>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Default workspace folder', 'Thư mục làm việc mặc định')}</strong>
+                  <small className="ellipsis">
+                    {cfg.root || tr('No folder selected', 'Chưa chọn thư mục')}
+                  </small>
+                </div>
+                <button type="button" className="secondary" onClick={() => popup('folder')}>
+                  <FolderOpen size={15} />
+                  {tr('Change folder', 'Đổi thư mục')}
+                </button>
               </div>
-              <button type="button" className="secondary" onClick={() => popup('folder')}>
-                <FolderOpen size={15} />
-                {tr('Change folder', 'Đổi thư mục')}
-              </button>
-            </div>
             </section>
           )}
 
@@ -1071,64 +1085,64 @@ export function Settings({ initial }: { initial?: string }) {
                 title={tr('Personalization', 'Cá nhân hóa')}
                 desc={activeGroup.desc}
               />
-            <form
-              className="settings"
-              onSubmit={async (e) => {
-                e.preventDefault()
-                await apply(
-                  { instructions: text, name: name.trim() },
-                  tr('Saved profile and instructions', 'Đã lưu hồ sơ và chỉ dẫn'),
-                )
-              }}
-            >
-              <label>
-                {tr('Display name', 'Tên hiển thị')}
-                <input
-                  maxLength={32}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={tr('User', 'Người dùng')}
-                />
-              </label>
-              <div className="setting-row compact">
-                <div className="stack grow">
-                  <strong>{tr('Response style', 'Phong cách trả lời')}</strong>
+              <form
+                className="settings"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  await apply(
+                    { instructions: text, name: name.trim() },
+                    tr('Saved profile and instructions', 'Đã lưu hồ sơ và chỉ dẫn'),
+                  )
+                }}
+              >
+                <label>
+                  {tr('Display name', 'Tên hiển thị')}
+                  <input
+                    maxLength={32}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={tr('User', 'Người dùng')}
+                  />
+                </label>
+                <div className="setting-row compact">
+                  <div className="stack grow">
+                    <strong>{tr('Response style', 'Phong cách trả lời')}</strong>
+                  </div>
+                  <select
+                    aria-label={tr('Response style', 'Phong cách trả lời')}
+                    value={cfg.tone || 'balanced'}
+                    onChange={(e) => apply({ tone: e.target.value })}
+                  >
+                    <option value="balanced">{tr('Balanced', 'Cân bằng')}</option>
+                    <option value="concise">{tr('Concise', 'Ngắn gọn')}</option>
+                    <option value="technical">{tr('Technical', 'Kỹ thuật chuyên sâu')}</option>
+                    <option value="friendly">{tr('Friendly', 'Thân thiện')}</option>
+                  </select>
                 </div>
-                <select
-                  aria-label={tr('Response style', 'Phong cách trả lời')}
-                  value={cfg.tone || 'balanced'}
-                  onChange={(e) => apply({ tone: e.target.value })}
-                >
-                  <option value="balanced">{tr('Balanced', 'Cân bằng')}</option>
-                  <option value="concise">{tr('Concise', 'Ngắn gọn')}</option>
-                  <option value="technical">{tr('Technical', 'Kỹ thuật chuyên sâu')}</option>
-                  <option value="friendly">{tr('Friendly', 'Thân thiện')}</option>
-                </select>
-              </div>
-              <label>
-                <div className="flex">
-                  <span>{tr('Custom AI instructions', 'Chỉ dẫn tùy chỉnh cho AI')}</span>
-                  <small>{text.length} / 6000</small>
+                <label>
+                  <div className="flex">
+                    <span>{tr('Custom AI instructions', 'Chỉ dẫn tùy chỉnh cho AI')}</span>
+                    <small>{text.length} / 6000</small>
+                  </div>
+                  <textarea
+                    maxLength={6000}
+                    value={text}
+                    rows={5}
+                    onChange={(e) => setText(e.target.value)}
+                    placeholder={tr(
+                      'e.g. Answer concisely, prefer Rust and TypeScript, always include test commands…',
+                      'Ví dụ: trả lời ngắn bằng tiếng Việt, ưu tiên Rust và TypeScript, luôn kèm lệnh kiểm thử…',
+                    )}
+                  />
+                </label>
+                <div className="end">
+                  <button className="primary">
+                    <Check />
+                    {tr('Save changes', 'Lưu thay đổi')}
+                  </button>
                 </div>
-                <textarea
-                  maxLength={6000}
-                  value={text}
-                  rows={5}
-                  onChange={(e) => setText(e.target.value)}
-                  placeholder={tr(
-                    'e.g. Answer concisely, prefer Rust and TypeScript, always include test commands…',
-                    'Ví dụ: trả lời ngắn bằng tiếng Việt, ưu tiên Rust và TypeScript, luôn kèm lệnh kiểm thử…',
-                  )}
-                />
-              </label>
-              <div className="end">
-                <button className="primary">
-                  <Check />
-                  {tr('Save changes', 'Lưu thay đổi')}
-                </button>
-              </div>
-            </form>
-            <ThinkingSettings />
+              </form>
+              <ThinkingSettings />
             </section>
           )}
 
@@ -1139,591 +1153,591 @@ export function Settings({ initial }: { initial?: string }) {
                 title={tr('Agent & automation', 'Agent & tự động hóa')}
                 desc={activeGroup.desc}
               />
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Approval policy (Rattle)', 'Chính sách duyệt tự động (Rattle)')}</strong>
-              </div>
-              <select
-                aria-label={tr('Approval policy', 'Chính sách duyệt tự động')}
-                value={normalizedPolicy(cfg.approvalPolicy)}
-                onChange={(e) => {
-                  if (e.target.value === 'turbo' && normalizedPolicy(cfg.approvalPolicy) !== 'turbo') {
-                    setTurboConfirm(true)
-                  } else {
-                    void apply({ approvalPolicy: e.target.value })
-                  }
-                }}
-              >
-                {policyOptions.map(([val, title]) => (
-                  <option key={val} value={val}>
-                    {title}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {turboConfirm && (
-              <Dialog
-                title={tr('Confirm Turbo mode (2nd check)', 'Xác nhận bật chế độ Turbo (Lần 2)')}
-                close={() => setTurboConfirm(false)}
-              >
-                <p className="warning">
-                  {tr(
-                    'Turbo approves enabled tools automatically, including shell and MCP. Commands still need your permission for Internet or external SDK access.',
-                    'Turbo tự duyệt các công cụ đang bật, gồm shell và MCP. Lệnh cần Internet hoặc SDK bên ngoài vẫn phải xin phép bạn.',
-                  )}
-                </p>
-                <div className="end">
-                  <button type="button" className="secondary" onClick={() => setTurboConfirm(false)}>
-                    {tr('Cancel', 'Hủy')}
-                  </button>
-                  <button
-                    type="button"
-                    className="primary delete"
-                    onClick={() => {
-                      setTurboConfirm(false)
-                      void apply(
-                        { approvalPolicy: 'turbo' },
-                        tr('Turbo mode enabled', 'Đã bật chế độ Turbo'),
-                      )
-                    }}
-                  >
-                    {tr('I understand the risk · Enable Turbo', 'Tôi hiểu rủi ro · Bật Turbo')}
-                  </button>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Approval policy (Rattle)', 'Chính sách duyệt tự động (Rattle)')}</strong>
                 </div>
-              </Dialog>
-            )}
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Enable Graphify by default', 'Áp dụng Graphify mặc định')}</strong>
-              </div>
-              <Switch
-                title={tr('Enable Graphify by default', 'Áp dụng Graphify mặc định')}
-                on={cfg.defaultGraphify !== false}
-                toggle={() => void apply({ defaultGraphify: cfg.defaultGraphify === false })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>Verification Loop</strong>
-              </div>
-              <Switch
-                title="Verification Loop"
-                on={cfg.verificationLoop !== false}
-                toggle={() => void apply({ verificationLoop: cfg.verificationLoop === false })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Default verify command', 'Lệnh kiểm chứng mặc định')}</strong>
-              </div>
-              <input
-                aria-label={tr('Verify command', 'Lệnh kiểm chứng')}
-                placeholder={tr('Auto-detect', 'Tự phát hiện')}
-                value={cfg.verifyCommand || ''}
-                onChange={(e) => void apply({ verifyCommand: e.target.value })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr(
-                    'Context window (tokens, 0 = auto)',
-                    'Ngữ cảnh tối đa (token, 0 = tự động)',
-                  )}
-                </strong>
-              </div>
-              <input
-                type="number"
-                min={0}
-                step={1000}
-                style={{ width: 110 }}
-                aria-label={tr('Context window tokens', 'Token ngữ cảnh tối đa')}
-                title={tr(
-                  'Older turns are auto-compacted near 80% of this window',
-                  'Các lượt cũ được tự nén gần 80% ngân sách này',
-                )}
-                value={cfg.contextWindow ?? 0}
-                onChange={(e) => void apply({ contextWindow: Number(e.target.value) || 0 })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Auto-compact threshold (%)', 'Ngưỡng tự nén ngữ cảnh (%)')}</strong>
-              </div>
-              <input
-                type="number"
-                min={50}
-                max={95}
-                step={1}
-                style={{ width: 70 }}
-                aria-label={tr('Auto-compact threshold', 'Ngưỡng tự nén')}
-                value={cfg.contextCompactPercent ?? 80}
-                onChange={(e) =>
-                  void apply({
-                    contextCompactPercent: Math.max(50, Math.min(95, Number(e.target.value) || 80)),
-                  })
-                }
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Verify command timeout (s)', 'Thời gian chờ lệnh kiểm chứng (giây)')}</strong>
-              </div>
-              <input
-                type="number"
-                min={15}
-                max={600}
-                step={15}
-                style={{ width: 78 }}
-                aria-label={tr('Verify timeout seconds', 'Thời gian chờ kiểm chứng')}
-                value={cfg.verifyTimeoutSecs ?? 180}
-                onChange={(e) =>
-                  void apply({
-                    verifyTimeoutSecs: Math.max(15, Math.min(600, Number(e.target.value) || 180)),
-                  })
-                }
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Auto-fix attempts after verify fails', 'Số lần tự sửa sau khi kiểm chứng lỗi')}</strong>
-              </div>
-              <input
-                type="number"
-                min={0}
-                max={5}
-                step={1}
-                style={{ width: 70 }}
-                aria-label={tr('Auto-fix attempts', 'Số lần tự sửa')}
-                value={cfg.verifyAutoFixAttempts ?? 2}
-                onChange={(e) =>
-                  void apply({
-                    verifyAutoFixAttempts: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
-                  })
-                }
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr(
-                    'Per-chat cumulative budget (0 = unlimited)',
-                    'Ngân sách cộng dồn theo chat (0 = không giới hạn)',
-                  )}
-                </strong>
-              </div>
-              <div className="actions">
-                <input
-                  type="number"
-                  min={0}
-                  step={5000}
-                  style={{ width: 92 }}
-                  aria-label={tr('Chat token budget', 'Ngân sách token theo chat')}
-                  title={tr('Total tokens per chat', 'Tổng token cho một chat')}
-                  value={cfg.chatTokenBudget ?? 0}
-                  onChange={(e) => void apply({ chatTokenBudget: Number(e.target.value) || 0 })}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  step={0.25}
-                  style={{ width: 70 }}
-                  aria-label={tr('Chat USD budget', 'Ngân sách USD theo chat')}
-                  title={tr('Total USD per chat', 'Tổng USD cho một chat')}
-                  value={cfg.chatCostBudgetUsd ?? 0}
-                  onChange={(e) => void apply({ chatCostBudgetUsd: Number(e.target.value) || 0 })}
-                />
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr(
-                    'Per-project cumulative budget (0 = unlimited)',
-                    'Ngân sách cộng dồn theo dự án (0 = không giới hạn)',
-                  )}
-                </strong>
-              </div>
-              <div className="actions">
-                <input
-                  type="number"
-                  min={0}
-                  step={5000}
-                  style={{ width: 92 }}
-                  aria-label={tr('Project token budget', 'Ngân sách token theo dự án')}
-                  title={tr('Total tokens per project', 'Tổng token cho một dự án')}
-                  value={cfg.projectTokenBudget ?? 0}
-                  onChange={(e) => void apply({ projectTokenBudget: Number(e.target.value) || 0 })}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  step={0.25}
-                  style={{ width: 70 }}
-                  aria-label={tr('Project USD budget', 'Ngân sách USD theo dự án')}
-                  title={tr('Total USD per project', 'Tổng USD cho một dự án')}
-                  value={cfg.projectCostBudgetUsd ?? 0}
-                  onChange={(e) => void apply({ projectCostBudgetUsd: Number(e.target.value) || 0 })}
-                />
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('MCP tool discovery', 'Khám phá công cụ MCP')}</strong>
-                <small>
-                  {tr(
-                    'Large MCP catalogs are deferred behind search/call helpers to save context. Auto defers above the limit.',
-                    'Danh mục MCP lớn được ẩn sau công cụ tìm/gọi để tiết kiệm ngữ cảnh. Chế độ Tự động áp dụng khi vượt giới hạn.',
-                  )}
-                </small>
-              </div>
-              <div className="actions">
                 <select
-                  aria-label={tr('MCP tool discovery mode', 'Chế độ khám phá công cụ MCP')}
-                  value={cfg.mcpDeferredTools === true ? 'auto' : (cfg.mcpDeferredTools || 'auto')}
-                  onChange={(e) => void apply({ mcpDeferredTools: e.target.value })}
+                  aria-label={tr('Approval policy', 'Chính sách duyệt tự động')}
+                  value={normalizedPolicy(cfg.approvalPolicy)}
+                  onChange={(e) => {
+                    if (e.target.value === 'turbo' && normalizedPolicy(cfg.approvalPolicy) !== 'turbo') {
+                      setTurboConfirm(true)
+                    } else {
+                      void apply({ approvalPolicy: e.target.value })
+                    }
+                  }}
                 >
-                  <option value="auto">{tr('Auto', 'Tự động')}</option>
-                  <option value="always">{tr('Always defer', 'Luôn ẩn')}</option>
-                  <option value="never">{tr('Never defer', 'Không ẩn')}</option>
+                  {policyOptions.map(([val, title]) => (
+                    <option key={val} value={val}>
+                      {title}
+                    </option>
+                  ))}
                 </select>
+              </div>
+              {turboConfirm && (
+                <Dialog
+                  title={tr('Confirm Turbo mode (2nd check)', 'Xác nhận bật chế độ Turbo (Lần 2)')}
+                  close={() => setTurboConfirm(false)}
+                >
+                  <p className="warning">
+                    {tr(
+                      'Turbo approves enabled tools automatically, including shell and MCP. Commands still need your permission for Internet or external SDK access.',
+                      'Turbo tự duyệt các công cụ đang bật, gồm shell và MCP. Lệnh cần Internet hoặc SDK bên ngoài vẫn phải xin phép bạn.',
+                    )}
+                  </p>
+                  <div className="end">
+                    <button type="button" className="secondary" onClick={() => setTurboConfirm(false)}>
+                      {tr('Cancel', 'Hủy')}
+                    </button>
+                    <button
+                      type="button"
+                      className="primary delete"
+                      onClick={() => {
+                        setTurboConfirm(false)
+                        void apply(
+                          { approvalPolicy: 'turbo' },
+                          tr('Turbo mode enabled', 'Đã bật chế độ Turbo'),
+                        )
+                      }}
+                    >
+                      {tr('I understand the risk · Enable Turbo', 'Tôi hiểu rủi ro · Bật Turbo')}
+                    </button>
+                  </div>
+                </Dialog>
+              )}
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Enable Graphify by default', 'Áp dụng Graphify mặc định')}</strong>
+                </div>
+                <Switch
+                  title={tr('Enable Graphify by default', 'Áp dụng Graphify mặc định')}
+                  on={cfg.defaultGraphify !== false}
+                  toggle={() => void apply({ defaultGraphify: cfg.defaultGraphify === false })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>Verification Loop</strong>
+                </div>
+                <Switch
+                  title="Verification Loop"
+                  on={cfg.verificationLoop !== false}
+                  toggle={() => void apply({ verificationLoop: cfg.verificationLoop === false })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Default verify command', 'Lệnh kiểm chứng mặc định')}</strong>
+                </div>
+                <input
+                  aria-label={tr('Verify command', 'Lệnh kiểm chứng')}
+                  placeholder={tr('Auto-detect', 'Tự phát hiện')}
+                  value={cfg.verifyCommand || ''}
+                  onChange={(e) => void apply({ verifyCommand: e.target.value })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Context window (tokens, 0 = auto)', 'Ngữ cảnh tối đa (token, 0 = tự động)')}
+                  </strong>
+                </div>
                 <input
                   type="number"
-                  min={1}
-                  max={512}
+                  min={0}
+                  step={1000}
+                  style={{ width: 110 }}
+                  aria-label={tr('Context window tokens', 'Token ngữ cảnh tối đa')}
+                  title={tr(
+                    'Older turns are auto-compacted near 80% of this window',
+                    'Các lượt cũ được tự nén gần 80% ngân sách này',
+                  )}
+                  value={cfg.contextWindow ?? 0}
+                  onChange={(e) => void apply({ contextWindow: Number(e.target.value) || 0 })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Auto-compact threshold (%)', 'Ngưỡng tự nén ngữ cảnh (%)')}</strong>
+                </div>
+                <input
+                  type="number"
+                  min={50}
+                  max={95}
+                  step={1}
                   style={{ width: 70 }}
-                  aria-label={tr('MCP deferred tool limit', 'Giới hạn công cụ MCP')}
-                  value={cfg.mcpToolLimit ?? 32}
+                  aria-label={tr('Auto-compact threshold', 'Ngưỡng tự nén')}
+                  value={cfg.contextCompactPercent ?? 80}
                   onChange={(e) =>
                     void apply({
-                      mcpToolLimit: Math.max(1, Math.min(512, Number(e.target.value) || 32)),
+                      contextCompactPercent: Math.max(50, Math.min(95, Number(e.target.value) || 80)),
                     })
                   }
                 />
               </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Fallback model on rate limit', 'Mô hình dự phòng khi bị giới hạn')}</strong>
-                <small>
-                  {tr(
-                    'Switch account/model once when the primary provider returns 429 or quota errors.',
-                    'Chuyển tài khoản/mô hình một lần khi nhà cung cấp chính trả 429 hoặc hết hạn mức.',
-                  )}
-                </small>
-              </div>
-              <div className="actions">
-                <select
-                  aria-label={tr('Fallback account', 'Tài khoản dự phòng')}
-                  value={cfg.fallbackAccount || ''}
-                  onChange={(e) => void apply({ fallbackAccount: e.target.value })}
-                >
-                  <option value="">{tr('None', 'Không dùng')}</option>
-                  {data.accounts.map((a: Row) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name || `${a.provider} · ${a.model || ''}`}
-                    </option>
-                  ))}
-                </select>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Verify command timeout (s)', 'Thời gian chờ lệnh kiểm chứng (giây)')}
+                  </strong>
+                </div>
                 <input
-                  aria-label={tr('Fallback model', 'Mô hình dự phòng')}
-                  placeholder={tr('Account default', 'Mặc định của tài khoản')}
-                  value={cfg.fallbackModel || ''}
-                  onChange={(e) => void apply({ fallbackModel: e.target.value })}
+                  type="number"
+                  min={15}
+                  max={600}
+                  step={15}
+                  style={{ width: 78 }}
+                  aria-label={tr('Verify timeout seconds', 'Thời gian chờ kiểm chứng')}
+                  value={cfg.verifyTimeoutSecs ?? 180}
+                  onChange={(e) =>
+                    void apply({
+                      verifyTimeoutSecs: Math.max(15, Math.min(600, Number(e.target.value) || 180)),
+                    })
+                  }
                 />
               </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Saved allow rules', 'Quy tắc luôn cho phép')}</strong>
-                <small>
-                  {tr(
-                    'Local commands and file paths you marked Always allow. External app writes and MCP still require approval.',
-                    'Lệnh cục bộ và đường dẫn tệp bạn đã chọn Luôn cho phép. Ghi ứng dụng ngoài và MCP vẫn cần duyệt.',
-                  )}
-                </small>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Auto-fix attempts after verify fails', 'Số lần tự sửa sau khi kiểm chứng lỗi')}
+                  </strong>
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  step={1}
+                  style={{ width: 70 }}
+                  aria-label={tr('Auto-fix attempts', 'Số lần tự sửa')}
+                  value={cfg.verifyAutoFixAttempts ?? 2}
+                  onChange={(e) =>
+                    void apply({
+                      verifyAutoFixAttempts: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
+                    })
+                  }
+                />
               </div>
-            </div>
-            {Array.isArray(cfg.approvalRules) && cfg.approvalRules.length ? (
-              cfg.approvalRules.map((rule: Row, index: number) => (
-                <div className="setting-row" key={rule.tool + ':' + rule.match}>
-                  <div className="stack grow">
-                    <code>{rule.tool}</code>
-                    <small>{rule.match}</small>
-                  </div>
-                  <button
-                    type="button"
-                    className="icon"
-                    title={tr('Remove rule', 'Xóa quy tắc')}
-                    onClick={() =>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr(
+                      'Per-chat cumulative budget (0 = unlimited)',
+                      'Ngân sách cộng dồn theo chat (0 = không giới hạn)',
+                    )}
+                  </strong>
+                </div>
+                <div className="actions">
+                  <input
+                    type="number"
+                    min={0}
+                    step={5000}
+                    style={{ width: 92 }}
+                    aria-label={tr('Chat token budget', 'Ngân sách token theo chat')}
+                    title={tr('Total tokens per chat', 'Tổng token cho một chat')}
+                    value={cfg.chatTokenBudget ?? 0}
+                    onChange={(e) => void apply({ chatTokenBudget: Number(e.target.value) || 0 })}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.25}
+                    style={{ width: 70 }}
+                    aria-label={tr('Chat USD budget', 'Ngân sách USD theo chat')}
+                    title={tr('Total USD per chat', 'Tổng USD cho một chat')}
+                    value={cfg.chatCostBudgetUsd ?? 0}
+                    onChange={(e) => void apply({ chatCostBudgetUsd: Number(e.target.value) || 0 })}
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr(
+                      'Per-project cumulative budget (0 = unlimited)',
+                      'Ngân sách cộng dồn theo dự án (0 = không giới hạn)',
+                    )}
+                  </strong>
+                </div>
+                <div className="actions">
+                  <input
+                    type="number"
+                    min={0}
+                    step={5000}
+                    style={{ width: 92 }}
+                    aria-label={tr('Project token budget', 'Ngân sách token theo dự án')}
+                    title={tr('Total tokens per project', 'Tổng token cho một dự án')}
+                    value={cfg.projectTokenBudget ?? 0}
+                    onChange={(e) => void apply({ projectTokenBudget: Number(e.target.value) || 0 })}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.25}
+                    style={{ width: 70 }}
+                    aria-label={tr('Project USD budget', 'Ngân sách USD theo dự án')}
+                    title={tr('Total USD per project', 'Tổng USD cho một dự án')}
+                    value={cfg.projectCostBudgetUsd ?? 0}
+                    onChange={(e) => void apply({ projectCostBudgetUsd: Number(e.target.value) || 0 })}
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('MCP tool discovery', 'Khám phá công cụ MCP')}</strong>
+                  <small>
+                    {tr(
+                      'Large MCP catalogs are deferred behind search/call helpers to save context. Auto defers above the limit.',
+                      'Danh mục MCP lớn được ẩn sau công cụ tìm/gọi để tiết kiệm ngữ cảnh. Chế độ Tự động áp dụng khi vượt giới hạn.',
+                    )}
+                  </small>
+                </div>
+                <div className="actions">
+                  <select
+                    aria-label={tr('MCP tool discovery mode', 'Chế độ khám phá công cụ MCP')}
+                    value={cfg.mcpDeferredTools === true ? 'auto' : cfg.mcpDeferredTools || 'auto'}
+                    onChange={(e) => void apply({ mcpDeferredTools: e.target.value })}
+                  >
+                    <option value="auto">{tr('Auto', 'Tự động')}</option>
+                    <option value="always">{tr('Always defer', 'Luôn ẩn')}</option>
+                    <option value="never">{tr('Never defer', 'Không ẩn')}</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    max={512}
+                    style={{ width: 70 }}
+                    aria-label={tr('MCP deferred tool limit', 'Giới hạn công cụ MCP')}
+                    value={cfg.mcpToolLimit ?? 32}
+                    onChange={(e) =>
                       void apply({
-                        approvalRules: cfg.approvalRules.filter((_: Row, i: number) => i !== index),
+                        mcpToolLimit: Math.max(1, Math.min(512, Number(e.target.value) || 32)),
                       })
                     }
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Fallback model on rate limit', 'Mô hình dự phòng khi bị giới hạn')}
+                  </strong>
+                  <small>
+                    {tr(
+                      'Switch account/model once when the primary provider returns 429 or quota errors.',
+                      'Chuyển tài khoản/mô hình một lần khi nhà cung cấp chính trả 429 hoặc hết hạn mức.',
+                    )}
+                  </small>
+                </div>
+                <div className="actions">
+                  <select
+                    aria-label={tr('Fallback account', 'Tài khoản dự phòng')}
+                    value={cfg.fallbackAccount || ''}
+                    onChange={(e) => void apply({ fallbackAccount: e.target.value })}
                   >
-                    <Trash2 size={14} />
+                    <option value="">{tr('None', 'Không dùng')}</option>
+                    {data.accounts.map((a: Row) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name || `${a.provider} · ${a.model || ''}`}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label={tr('Fallback model', 'Mô hình dự phòng')}
+                    placeholder={tr('Account default', 'Mặc định của tài khoản')}
+                    value={cfg.fallbackModel || ''}
+                    onChange={(e) => void apply({ fallbackModel: e.target.value })}
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Saved allow rules', 'Quy tắc luôn cho phép')}</strong>
+                  <small>
+                    {tr(
+                      'Local commands and file paths you marked Always allow. External app writes and MCP still require approval.',
+                      'Lệnh cục bộ và đường dẫn tệp bạn đã chọn Luôn cho phép. Ghi ứng dụng ngoài và MCP vẫn cần duyệt.',
+                    )}
+                  </small>
+                </div>
+              </div>
+              {Array.isArray(cfg.approvalRules) && cfg.approvalRules.length ? (
+                cfg.approvalRules.map((rule: Row, index: number) => (
+                  <div className="setting-row" key={rule.tool + ':' + rule.match}>
+                    <div className="stack grow">
+                      <code>{rule.tool}</code>
+                      <small>{rule.match}</small>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon"
+                      title={tr('Remove rule', 'Xóa quy tắc')}
+                      onClick={() =>
+                        void apply({
+                          approvalRules: cfg.approvalRules.filter((_: Row, i: number) => i !== index),
+                        })
+                      }
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <div className="setting-row">
+                  <small className="muted">{tr('No saved rules yet.', 'Chưa có quy tắc nào.')}</small>
+                </div>
+              )}
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Session budget (0 = unlimited)', 'Ngân sách phiên (0 = không giới hạn)')}
+                  </strong>
+                </div>
+                <div className="actions">
+                  <input
+                    type="number"
+                    min={0}
+                    step={5000}
+                    style={{ width: 92 }}
+                    aria-label={tr('Token budget', 'Ngân sách token')}
+                    title={tr('Max tokens per run', 'Token tối đa / lượt')}
+                    value={cfg.sessionTokenBudget ?? 0}
+                    onChange={(e) => void apply({ sessionTokenBudget: Number(e.target.value) })}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.25}
+                    style={{ width: 70 }}
+                    aria-label={tr('USD budget', 'Ngân sách USD')}
+                    title={tr('Max USD per run', 'USD tối đa / lượt')}
+                    value={cfg.sessionCostBudgetUsd ?? 0}
+                    onChange={(e) => void apply({ sessionCostBudgetUsd: Number(e.target.value) })}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={60}
+                    style={{ width: 70 }}
+                    aria-label={tr('Time budget (seconds)', 'Ngân sách thời gian (giây)')}
+                    title={tr('Max seconds per run', 'Giây tối đa / lượt')}
+                    value={cfg.sessionTimeBudgetSecs ?? 0}
+                    onChange={(e) => void apply({ sessionTimeBudgetSecs: Number(e.target.value) })}
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={600}
+                    style={{ width: 62 }}
+                    aria-label={tr('RPM limit', 'Giới hạn RPM')}
+                    title={tr('Calls per minute', 'Lượt gọi / phút')}
+                    value={cfg.rateLimitRpm || 0}
+                    onChange={(e) => void apply({ rateLimitRpm: Number(e.target.value) || 0 })}
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Search endpoint (optional SearXNG)', 'Endpoint tìm kiếm (SearXNG tùy chọn)')}
+                  </strong>
+                </div>
+                <input
+                  aria-label={tr('Search endpoint', 'Endpoint tìm kiếm')}
+                  placeholder="https://searx.example/search"
+                  value={cfg.searchEndpoint || ''}
+                  onChange={(e) => void apply({ searchEndpoint: e.target.value })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Auto-load project rules', 'Tự đọc quy tắc dự án')}</strong>
+                </div>
+                <Switch
+                  title={tr('Auto-load project rules', 'Tự đọc quy tắc dự án')}
+                  on={cfg.loadProjectRules !== false}
+                  toggle={() => void apply({ loadProjectRules: cfg.loadProjectRules === false })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr(
+                      'Soft round limit before asking to extend',
+                      'Số vòng mềm trước khi hỏi xin thêm',
+                    )}
+                  </strong>
+                </div>
+                <div className="range-control">
+                  <input
+                    type="range"
+                    aria-label={tr('Max model rounds', 'Số vòng mô hình tối đa')}
+                    min={1}
+                    max={200}
+                    value={rounds}
+                    onChange={(e) => void apply({ agentRounds: Number(e.target.value) })}
+                  />
+                  <code>{rounds}</code>
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Safety cap against loops (tool calls)', 'Trần an toàn chống treo (tool calls)')}
+                  </strong>
+                </div>
+                <div className="range-control">
+                  <input
+                    type="range"
+                    aria-label={tr('Max tool calls', 'Số lần gọi công cụ tối đa')}
+                    min={32}
+                    max={1000}
+                    step={8}
+                    value={maxTools}
+                    onChange={(e) => void apply({ agentTools: Number(e.target.value) })}
+                  />
+                  <code>{maxTools}</code>
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Auto-expand tool logs', 'Tự mở rộng nhật ký công cụ')}</strong>
+                </div>
+                <Switch
+                  title={tr('Auto-expand tool logs', 'Tự mở rộng nhật ký công cụ')}
+                  on={!!cfg.expandToolLogs}
+                  toggle={() => void apply({ expandToolLogs: !cfg.expandToolLogs })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr(
+                      'Auto-open files panel for workspace chats',
+                      'Tự mở bảng tệp khi vào chat có thư mục',
+                    )}
+                  </strong>
+                </div>
+                <Switch
+                  title={tr('Auto-open files panel', 'Tự mở bảng tệp')}
+                  on={!!cfg.autoPanel}
+                  toggle={() => void apply({ autoPanel: !cfg.autoPanel })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Sound on approval request', 'Âm thanh khi có yêu cầu duyệt')}</strong>
+                </div>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    title={tr('Preview notification sound', 'Nghe thử âm thông báo')}
+                    onClick={() => playApprovalSound(true)}
+                  >
+                    <Volume2 size={14} />
+                    {tr('Test', 'Thử')}
+                  </button>
+                  <Switch
+                    title={tr('Sound on approval request', 'Âm thanh khi có yêu cầu duyệt')}
+                    on={soundOnApproval}
+                    toggle={() => void apply({ soundOnApproval: !soundOnApproval })}
+                  />
+                </div>
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Desktop notification on approval', 'Thông báo hệ thống khi cần duyệt')}
+                  </strong>
+                </div>
+                <Switch
+                  title={tr('Desktop notification on approval', 'Thông báo hệ thống khi cần duyệt')}
+                  on={notifyOnApproval}
+                  toggle={() => {
+                    const next = !notifyOnApproval
+                    if (next) requestNotificationPermission(true)
+                    void apply({ notifyOnApproval: next })
+                  }}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Notify when background run finishes', 'Thông báo khi phiên chạy nền hoàn tất')}
+                  </strong>
+                </div>
+                <Switch
+                  title={tr(
+                    'Notify when background run finishes',
+                    'Thông báo khi phiên chạy nền hoàn tất',
+                  )}
+                  on={notifyOnComplete}
+                  toggle={() => void apply({ notifyOnComplete: !notifyOnComplete })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('LSP diagnostics after edits', 'Chẩn đoán LSP sau khi sửa tệp')}</strong>
+                  <small>
+                    {tr(
+                      'Auto-detect installed language servers and attach diagnostics to edit results.',
+                      'Tự phát hiện language server đã cài và đính chẩn đoán vào kết quả sửa tệp.',
+                    )}
+                  </small>
+                </div>
+                <Switch
+                  title={tr('LSP diagnostics after edits', 'Chẩn đoán LSP sau khi sửa tệp')}
+                  on={cfg.lspEnabled === true}
+                  toggle={() => void apply({ lspEnabled: cfg.lspEnabled !== true })}
+                />
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('LSP diagnostic timeout (ms)', 'Thời gian chờ chẩn đoán LSP (ms)')}
+                  </strong>
+                </div>
+                <input
+                  type="number"
+                  min={500}
+                  max={15000}
+                  step={500}
+                  style={{ width: 92 }}
+                  aria-label={tr('LSP diagnostic timeout', 'Thời gian chờ chẩn đoán LSP')}
+                  value={cfg.lspTimeoutMs ?? 4000}
+                  onChange={(e) =>
+                    void apply({
+                      lspTimeoutMs: Math.max(500, Math.min(15000, Number(e.target.value) || 4000)),
+                    })
+                  }
+                />
+              </div>
+              <details className="settings-advanced">
+                <summary>
+                  {tr('Custom language servers (JSON)', 'Language server tùy chỉnh (JSON)')}
+                </summary>
+                <textarea
+                  spellCheck={false}
+                  value={lspServersText}
+                  onChange={(e) => setLspServersText(e.target.value)}
+                />
+                <div className="actions">
+                  <button type="button" className="secondary" onClick={() => void saveLspServers()}>
+                    {tr('Save servers', 'Lưu servers')}
                   </button>
                 </div>
-              ))
-            ) : (
-              <div className="setting-row">
-                <small className="muted">{tr('No saved rules yet.', 'Chưa có quy tắc nào.')}</small>
-              </div>
-            )}
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('Session budget (0 = unlimited)', 'Ngân sách phiên (0 = không giới hạn)')}
-                </strong>
-              </div>
-              <div className="actions">
-                <input
-                  type="number"
-                  min={0}
-                  step={5000}
-                  style={{ width: 92 }}
-                  aria-label={tr('Token budget', 'Ngân sách token')}
-                  title={tr('Max tokens per run', 'Token tối đa / lượt')}
-                  value={cfg.sessionTokenBudget ?? 0}
-                  onChange={(e) => void apply({ sessionTokenBudget: Number(e.target.value) })}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  step={0.25}
-                  style={{ width: 70 }}
-                  aria-label={tr('USD budget', 'Ngân sách USD')}
-                  title={tr('Max USD per run', 'USD tối đa / lượt')}
-                  value={cfg.sessionCostBudgetUsd ?? 0}
-                  onChange={(e) => void apply({ sessionCostBudgetUsd: Number(e.target.value) })}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  step={60}
-                  style={{ width: 70 }}
-                  aria-label={tr('Time budget (seconds)', 'Ngân sách thời gian (giây)')}
-                  title={tr('Max seconds per run', 'Giây tối đa / lượt')}
-                  value={cfg.sessionTimeBudgetSecs ?? 0}
-                  onChange={(e) => void apply({ sessionTimeBudgetSecs: Number(e.target.value) })}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  max={600}
-                  style={{ width: 62 }}
-                  aria-label={tr('RPM limit', 'Giới hạn RPM')}
-                  title={tr('Calls per minute', 'Lượt gọi / phút')}
-                  value={cfg.rateLimitRpm || 0}
-                  onChange={(e) => void apply({ rateLimitRpm: Number(e.target.value) || 0 })}
-                />
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('Search endpoint (optional SearXNG)', 'Endpoint tìm kiếm (SearXNG tùy chọn)')}
-                </strong>
-              </div>
-              <input
-                aria-label={tr('Search endpoint', 'Endpoint tìm kiếm')}
-                placeholder="https://searx.example/search"
-                value={cfg.searchEndpoint || ''}
-                onChange={(e) => void apply({ searchEndpoint: e.target.value })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Auto-load project rules', 'Tự đọc quy tắc dự án')}</strong>
-              </div>
-              <Switch
-                title={tr('Auto-load project rules', 'Tự đọc quy tắc dự án')}
-                on={cfg.loadProjectRules !== false}
-                toggle={() => void apply({ loadProjectRules: cfg.loadProjectRules === false })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('Soft round limit before asking to extend', 'Số vòng mềm trước khi hỏi xin thêm')}
-                </strong>
-              </div>
-              <div className="range-control">
-                <input
-                  type="range"
-                  aria-label={tr('Max model rounds', 'Số vòng mô hình tối đa')}
-                  min={1}
-                  max={200}
-                  value={rounds}
-                  onChange={(e) => void apply({ agentRounds: Number(e.target.value) })}
-                />
-                <code>{rounds}</code>
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('Safety cap against loops (tool calls)', 'Trần an toàn chống treo (tool calls)')}
-                </strong>
-              </div>
-              <div className="range-control">
-                <input
-                  type="range"
-                  aria-label={tr('Max tool calls', 'Số lần gọi công cụ tối đa')}
-                  min={32}
-                  max={1000}
-                  step={8}
-                  value={maxTools}
-                  onChange={(e) => void apply({ agentTools: Number(e.target.value) })}
-                />
-                <code>{maxTools}</code>
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Auto-expand tool logs', 'Tự mở rộng nhật ký công cụ')}</strong>
-              </div>
-              <Switch
-                title={tr('Auto-expand tool logs', 'Tự mở rộng nhật ký công cụ')}
-                on={!!cfg.expandToolLogs}
-                toggle={() => void apply({ expandToolLogs: !cfg.expandToolLogs })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr(
-                    'Auto-open files panel for workspace chats',
-                    'Tự mở bảng tệp khi vào chat có thư mục',
-                  )}
-                </strong>
-              </div>
-              <Switch
-                title={tr('Auto-open files panel', 'Tự mở bảng tệp')}
-                on={!!cfg.autoPanel}
-                toggle={() => void apply({ autoPanel: !cfg.autoPanel })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Sound on approval request', 'Âm thanh khi có yêu cầu duyệt')}</strong>
-              </div>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="secondary"
-                  title={tr('Preview notification sound', 'Nghe thử âm thông báo')}
-                  onClick={() => playApprovalSound(true)}
-                >
-                  <Volume2 size={14} />
-                  {tr('Test', 'Thử')}
+              </details>
+              <div className="actions setting-shortcuts">
+                <button type="button" className="secondary" onClick={() => jumpTo('tools')}>
+                  <SlidersHorizontal size={15} />
+                  {tr('Tools & Code Mode', 'Công cụ & Code Mode')}
                 </button>
-                <Switch
-                  title={tr('Sound on approval request', 'Âm thanh khi có yêu cầu duyệt')}
-                  on={soundOnApproval}
-                  toggle={() => void apply({ soundOnApproval: !soundOnApproval })}
-                />
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('Desktop notification on approval', 'Thông báo hệ thống khi cần duyệt')}
-                </strong>
-              </div>
-              <Switch
-                title={tr('Desktop notification on approval', 'Thông báo hệ thống khi cần duyệt')}
-                on={notifyOnApproval}
-                toggle={() => {
-                  const next = !notifyOnApproval
-                  if (next) requestNotificationPermission(true)
-                  void apply({ notifyOnApproval: next })
-                }}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('Notify when background run finishes', 'Thông báo khi phiên chạy nền hoàn tất')}
-                </strong>
-              </div>
-              <Switch
-                title={tr(
-                  'Notify when background run finishes',
-                  'Thông báo khi phiên chạy nền hoàn tất',
-                )}
-                on={notifyOnComplete}
-                toggle={() => void apply({ notifyOnComplete: !notifyOnComplete })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('LSP diagnostics after edits', 'Chẩn đoán LSP sau khi sửa tệp')}
-                </strong>
-                <small>
-                  {tr(
-                    'Auto-detect installed language servers and attach diagnostics to edit results.',
-                    'Tự phát hiện language server đã cài và đính chẩn đoán vào kết quả sửa tệp.',
-                  )}
-                </small>
-              </div>
-              <Switch
-                title={tr('LSP diagnostics after edits', 'Chẩn đoán LSP sau khi sửa tệp')}
-                on={cfg.lspEnabled === true}
-                toggle={() => void apply({ lspEnabled: cfg.lspEnabled !== true })}
-              />
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('LSP diagnostic timeout (ms)', 'Thời gian chờ chẩn đoán LSP (ms)')}
-                </strong>
-              </div>
-              <input
-                type="number"
-                min={500}
-                max={15000}
-                step={500}
-                style={{ width: 92 }}
-                aria-label={tr('LSP diagnostic timeout', 'Thời gian chờ chẩn đoán LSP')}
-                value={cfg.lspTimeoutMs ?? 4000}
-                onChange={(e) =>
-                  void apply({
-                    lspTimeoutMs: Math.max(500, Math.min(15000, Number(e.target.value) || 4000)),
-                  })
-                }
-              />
-            </div>
-            <details className="settings-advanced">
-              <summary>
-                {tr('Custom language servers (JSON)', 'Language server tùy chỉnh (JSON)')}
-              </summary>
-              <textarea
-                spellCheck={false}
-                value={lspServersText}
-                onChange={(e) => setLspServersText(e.target.value)}
-              />
-              <div className="actions">
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => void saveLspServers()}
-                >
-                  {tr('Save servers', 'Lưu servers')}
+                <button type="button" className="secondary" onClick={() => jumpTo('models')}>
+                  <Cpu size={15} />
+                  {tr('Models & Accounts', 'Mô hình & Tài khoản')}
                 </button>
               </div>
-            </details>
-            <div className="actions setting-shortcuts">
-              <button type="button" className="secondary" onClick={() => jumpTo('tools')}>
-                <SlidersHorizontal size={15} />
-                {tr('Tools & Code Mode', 'Công cụ & Code Mode')}
-              </button>
-              <button type="button" className="secondary" onClick={() => jumpTo('models')}>
-                <Cpu size={15} />
-                {tr('Models & Accounts', 'Mô hình & Tài khoản')}
-              </button>
-            </div>
             </section>
           )}
 
@@ -1734,149 +1748,149 @@ export function Settings({ initial }: { initial?: string }) {
                 title={tr('Data & privacy', 'Dữ liệu & quyền riêng tư')}
                 desc={activeGroup.desc}
               />
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>
-                  {tr('Save drafts and queue locally', 'Lưu bản nháp và hàng đợi trên máy')}
-                </strong>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>
+                    {tr('Save drafts and queue locally', 'Lưu bản nháp và hàng đợi trên máy')}
+                  </strong>
+                </div>
+                <Switch
+                  title={tr('Save drafts and queue', 'Lưu bản nháp và hàng đợi')}
+                  on={rememberDrafts}
+                  toggle={() =>
+                    void apply(
+                      { rememberDrafts: !rememberDrafts },
+                      rememberDrafts
+                        ? tr('Disabled draft saving', 'Đã tắt lưu bản nháp')
+                        : tr('Enabled draft saving', 'Đã bật lưu bản nháp'),
+                    )
+                  }
+                />
               </div>
-              <Switch
-                title={tr('Save drafts and queue', 'Lưu bản nháp và hàng đợi')}
-                on={rememberDrafts}
-                toggle={() =>
-                  void apply(
-                    { rememberDrafts: !rememberDrafts },
-                    rememberDrafts
-                      ? tr('Disabled draft saving', 'Đã tắt lưu bản nháp')
-                      : tr('Enabled draft saving', 'Đã bật lưu bản nháp'),
-                  )
-                }
-              />
-            </div>
-            <div className="stat-grid">
-              <div>
-                <strong>{activeThreads.length}</strong>
-                <small>{tr('Active chats', 'Chat đang mở')}</small>
+              <div className="stat-grid">
+                <div>
+                  <strong>{activeThreads.length}</strong>
+                  <small>{tr('Active chats', 'Chat đang mở')}</small>
+                </div>
+                <div>
+                  <strong>{archivedThreads.length}</strong>
+                  <small>{tr('Archived', 'Đã lưu trữ')}</small>
+                </div>
+                <div>
+                  <strong>{openTasks.length}</strong>
+                  <small>{tr('Open tasks', 'Việc chưa xong')}</small>
+                </div>
+                <div>
+                  <strong>{data.accounts.length}</strong>
+                  <small>{tr('AI accounts', 'Tài khoản AI')}</small>
+                </div>
+                <div>
+                  <strong>{data.apps.length}</strong>
+                  <small>{tr('Connections', 'Kết nối ngoài')}</small>
+                </div>
               </div>
-              <div>
-                <strong>{archivedThreads.length}</strong>
-                <small>{tr('Archived', 'Đã lưu trữ')}</small>
-              </div>
-              <div>
-                <strong>{openTasks.length}</strong>
-                <small>{tr('Open tasks', 'Việc chưa xong')}</small>
-              </div>
-              <div>
-                <strong>{data.accounts.length}</strong>
-                <small>{tr('AI accounts', 'Tài khoản AI')}</small>
-              </div>
-              <div>
-                <strong>{data.apps.length}</strong>
-                <small>{tr('Connections', 'Kết nối ngoài')}</small>
-              </div>
-            </div>
 
-            <div className="path-row">
-              <code className="path">{data.home}</code>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => {
-                  void navigator.clipboard.writeText(data.home)
-                  toast(tr('Copied data folder path', 'Đã sao chép đường dẫn dữ liệu'))
+              <div className="path-row">
+                <code className="path">{data.home}</code>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(data.home)
+                    toast(tr('Copied data folder path', 'Đã sao chép đường dẫn dữ liệu'))
+                  }}
+                >
+                  <Copy size={14} />
+                  {tr('Copy', 'Sao chép')}
+                </button>
+              </div>
+              <input
+                ref={importInput}
+                hidden
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => {
+                  void importBackup(e.target.files?.[0])
+                  e.target.value = ''
                 }}
-              >
-                <Copy size={14} />
-                {tr('Copy', 'Sao chép')}
-              </button>
-            </div>
-            <input
-              ref={importInput}
-              hidden
-              type="file"
-              accept="application/json,.json"
-              onChange={(e) => {
-                void importBackup(e.target.files?.[0])
-                e.target.value = ''
-              }}
-            />
-            <div className="actions setting-shortcuts">
-              <button type="button" className="secondary" onClick={exportBackup}>
-                <Download size={15} />
-                {tr('Export data (JSON)', 'Xuất dữ liệu (JSON)')}
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                disabled={importing}
-                onClick={() => importInput.current?.click()}
-              >
-                <Upload size={15} />
-                {importing ? tr('Importing…', 'Đang nhập…') : tr('Import backup', 'Nhập bản sao lưu')}
-              </button>
-              <button type="button" className="secondary" onClick={() => popup('archive')}>
-                <Archive size={15} />
-                {tr('Archived chats', 'Chat đã lưu trữ')} ({archivedThreads.length})
-              </button>
-            </div>
-            <div className="danger-zone">
-              {confirmArchiveAll ? (
-                <div className="confirm-bar">
-                  <span>
-                    {tr(
-                      `Archive all ${activeThreads.length} active chats?`,
-                      `Lưu trữ tất cả ${activeThreads.length} cuộc chat đang mở?`,
-                    )}
-                  </span>
-                  <div className="actions">
-                    <button className="secondary" onClick={() => setConfirmArchiveAll(false)}>
-                      {tr('Cancel', 'Hủy')}
-                    </button>
-                    <button className="primary" onClick={archiveAll}>
-                      {tr('Confirm', 'Xác nhận')}
-                    </button>
-                  </div>
-                </div>
-              ) : (
+              />
+              <div className="actions setting-shortcuts">
+                <button type="button" className="secondary" onClick={exportBackup}>
+                  <Download size={15} />
+                  {tr('Export data (JSON)', 'Xuất dữ liệu (JSON)')}
+                </button>
                 <button
                   type="button"
                   className="secondary"
-                  disabled={!activeThreads.length}
-                  onClick={() => setConfirmArchiveAll(true)}
+                  disabled={importing}
+                  onClick={() => importInput.current?.click()}
                 >
+                  <Upload size={15} />
+                  {importing ? tr('Importing…', 'Đang nhập…') : tr('Import backup', 'Nhập bản sao lưu')}
+                </button>
+                <button type="button" className="secondary" onClick={() => popup('archive')}>
                   <Archive size={15} />
-                  {tr('Archive all chats', 'Lưu trữ tất cả chat')}
+                  {tr('Archived chats', 'Chat đã lưu trữ')} ({archivedThreads.length})
                 </button>
-              )}
-              {confirmPurgeArchived ? (
-                <div className="confirm-bar">
-                  <span>
-                    {tr(
-                      `Permanently delete ${archivedThreads.length} archived chats?`,
-                      `Xóa vĩnh viễn ${archivedThreads.length} cuộc chat đã lưu trữ?`,
-                    )}
-                  </span>
-                  <div className="actions">
-                    <button className="secondary" onClick={() => setConfirmPurgeArchived(false)}>
-                      {tr('Cancel', 'Hủy')}
-                    </button>
-                    <button className="delete primary" onClick={purgeArchived}>
-                      {tr('Delete permanently', 'Xóa vĩnh viễn')}
-                    </button>
+              </div>
+              <div className="danger-zone">
+                {confirmArchiveAll ? (
+                  <div className="confirm-bar">
+                    <span>
+                      {tr(
+                        `Archive all ${activeThreads.length} active chats?`,
+                        `Lưu trữ tất cả ${activeThreads.length} cuộc chat đang mở?`,
+                      )}
+                    </span>
+                    <div className="actions">
+                      <button className="secondary" onClick={() => setConfirmArchiveAll(false)}>
+                        {tr('Cancel', 'Hủy')}
+                      </button>
+                      <button className="primary" onClick={archiveAll}>
+                        {tr('Confirm', 'Xác nhận')}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={!archivedThreads.length}
-                  onClick={() => setConfirmPurgeArchived(true)}
-                >
-                  <Trash2 size={15} />
-                  {tr('Delete archived chats', 'Xóa chat đã lưu trữ')}
-                </button>
-              )}
-            </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={!activeThreads.length}
+                    onClick={() => setConfirmArchiveAll(true)}
+                  >
+                    <Archive size={15} />
+                    {tr('Archive all chats', 'Lưu trữ tất cả chat')}
+                  </button>
+                )}
+                {confirmPurgeArchived ? (
+                  <div className="confirm-bar">
+                    <span>
+                      {tr(
+                        `Permanently delete ${archivedThreads.length} archived chats?`,
+                        `Xóa vĩnh viễn ${archivedThreads.length} cuộc chat đã lưu trữ?`,
+                      )}
+                    </span>
+                    <div className="actions">
+                      <button className="secondary" onClick={() => setConfirmPurgeArchived(false)}>
+                        {tr('Cancel', 'Hủy')}
+                      </button>
+                      <button className="delete primary" onClick={purgeArchived}>
+                        {tr('Delete permanently', 'Xóa vĩnh viễn')}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={!archivedThreads.length}
+                    onClick={() => setConfirmPurgeArchived(true)}
+                  >
+                    <Trash2 size={15} />
+                    {tr('Delete archived chats', 'Xóa chat đã lưu trữ')}
+                  </button>
+                )}
+              </div>
             </section>
           )}
 
@@ -1887,63 +1901,64 @@ export function Settings({ initial }: { initial?: string }) {
                 title={tr('Shortcuts & system', 'Phím tắt & hệ thống')}
                 desc={activeGroup.desc}
               />
-            <div className="shortcut-grid">
-              {shortcuts.map(([key, label]) => (
-                <div className="shortcut-item" key={key}>
-                  <span>{label}</span>
-                  <kbd>{key}</kbd>
-                </div>
-              ))}
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>Codex CLI (ChatGPT Login)</strong>
-                <small>
-                  {codexInfo
-                    ? codexInfo.available
-                      ? `${tr('Ready', 'Sẵn sàng')} · ${codexInfo.version} (${codexInfo.source})`
-                      : codexInfo.error || tr('Not detected on this machine', 'Chưa phát hiện trên máy')
-                    : tr('Checking…', 'Đang kiểm tra…')}
-                </small>
+              <div className="shortcut-grid">
+                {shortcuts.map(([key, label]) => (
+                  <div className="shortcut-item" key={key}>
+                    <span>{label}</span>
+                    <kbd>{key}</kbd>
+                  </div>
+                ))}
               </div>
-              {codexInfo?.available ? (
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>Codex CLI (ChatGPT Login)</strong>
+                  <small>
+                    {codexInfo
+                      ? codexInfo.available
+                        ? `${tr('Ready', 'Sẵn sàng')} · ${codexInfo.version} (${codexInfo.source})`
+                        : codexInfo.error ||
+                          tr('Not detected on this machine', 'Chưa phát hiện trên máy')
+                      : tr('Checking…', 'Đang kiểm tra…')}
+                  </small>
+                </div>
+                {codexInfo?.available ? (
+                  <span className="status-pill ok">
+                    <CheckCircle2 size={14} />
+                    {tr('Installed', 'Đã cài')}
+                  </span>
+                ) : codexInfo ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() =>
+                      void rpc('open_link', { url: 'https://developers.openai.com/codex/cli/' }).catch(
+                        (e) => toast(message(e)),
+                      )
+                    }
+                  >
+                    <ExternalLink size={14} />
+                    {tr('Install Codex CLI', 'Cài Codex CLI')}
+                  </button>
+                ) : null}
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>{tr('Ranking & context engine', 'Xếp hạng & ngữ cảnh')}</strong>
+                </div>
                 <span className="status-pill ok">
                   <CheckCircle2 size={14} />
-                  {tr('Installed', 'Đã cài')}
+                  {blood.wasm ? 'Blood WASM' : tr('JS fallback', 'JS dự phòng')}
                 </span>
-              ) : codexInfo ? (
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() =>
-                    void rpc('open_link', { url: 'https://developers.openai.com/codex/cli/' }).catch(
-                      (e) => toast(message(e)),
-                    )
-                  }
-                >
-                  <ExternalLink size={14} />
-                  {tr('Install Codex CLI', 'Cài Codex CLI')}
+              </div>
+              <div className="setting-row">
+                <div className="stack grow">
+                  <strong>Codey Desktop 0.4.2.1</strong>
+                </div>
+                <button type="button" className="subtle" onClick={() => popup('keys')}>
+                  <Keyboard size={15} />
+                  {tr('Shortcut sheet', 'Bảng phím tắt')}
                 </button>
-              ) : null}
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>{tr('Ranking & context engine', 'Xếp hạng & ngữ cảnh')}</strong>
               </div>
-              <span className="status-pill ok">
-                <CheckCircle2 size={14} />
-                {blood.wasm ? 'Blood WASM' : tr('JS fallback', 'JS dự phòng')}
-              </span>
-            </div>
-            <div className="setting-row">
-              <div className="stack grow">
-                <strong>Codey Desktop 0.4.2.1</strong>
-              </div>
-              <button type="button" className="subtle" onClick={() => popup('keys')}>
-                <Keyboard size={15} />
-                {tr('Shortcut sheet', 'Bảng phím tắt')}
-              </button>
-            </div>
             </section>
           )}
         </div>
@@ -2008,7 +2023,11 @@ export function InputRequest({
     answer(out)
   }
   return (
-    <dialog open className="approval-dock input-request" aria-label={tr('Input required', 'Cần thêm thông tin')}>
+    <dialog
+      open
+      className="approval-dock input-request"
+      aria-label={tr('Input required', 'Cần thêm thông tin')}
+    >
       <form onSubmit={submit}>
         <div className="approval-head">
           <Mascot mini state="review" />

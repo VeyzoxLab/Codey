@@ -89,19 +89,21 @@ impl Session {
 
         let provider = field(&sub_account, "provider").to_owned();
         let model = field(&sub_account, "model").to_owned();
-        let mut worktree_dest: Option<PathBuf> = None;
-        if isolation == "worktree" {
+        let worktree = if isolation == "worktree" {
             let dest = self.s.home.join("worktrees").join(&sub_id);
-            if let Err(error) = workspace::worktree_create(&self.root, &dest).await {
-                self.emit(json!({
+            let baseline = workspace::worktree_create(&self.root, &dest)
+                .await
+                .inspect_err(|error| {
+                    self.emit(json!({
                     "event": "subagent_end", "id": sub_id, "ok": false, "status": "error",
                     "ms": started.elapsed().as_millis(), "rounds": 0, "tools": 0, "summary": error
                 }));
-                return Err(error);
-            }
-            worktree_dest = Some(dest);
-        }
-        let run_root = worktree_dest.clone().unwrap_or_else(|| self.root.clone());
+                })?;
+            Some((dest, baseline))
+        } else {
+            None
+        };
+        let run_root = worktree.as_ref().map_or(&self.root, |(dest, _)| dest);
 
         let log_buf = Arc::new(Mutex::new(initial_transcript));
         let child = Arc::new(Session {
@@ -115,7 +117,7 @@ impl Session {
             tx: self.tx.clone(),
             stop: sub_stop.clone(),
             root: run_root.clone(),
-            root_override: worktree_dest.is_some(),
+            root_override: worktree.is_some(),
             mode: sub_mode,
 
             max_tools,
@@ -286,8 +288,7 @@ impl Session {
                 };
                 repair_attempts = 0;
                 child.record_model_usage(
-                    &provider,
-                    &model,
+                    &sub_account,
                     &reply.usage,
                     call_started.elapsed().as_millis(),
                     true,
@@ -467,7 +468,6 @@ impl Session {
             status,
             "budget_reached" | "truncated" | "timeout" | "no_progress"
         ) && isolation != "worktree";
-        let ok = status == "ok";
         let sub_usage = child.total_usage.lock().unwrap().clone();
         let sub_cost = *child.total_cost.lock().unwrap();
         let usage_json = sub_usage.to_json(sub_cost);
@@ -490,14 +490,15 @@ impl Session {
             None
         };
 
-        // Capture the isolated worktree diff before removing the worktree.
+        // A failed export must leave the user's only working copy recoverable.
         let mut worktree_meta = Value::Null;
-        if let Some(dest) = &worktree_dest {
-            match workspace::worktree_capture(dest, 512 * 1024).await {
-                Ok(capture) => {
+        if let Some((dest, baseline)) = &worktree {
+            let export = workspace::worktree_capture(dest, baseline, artifacts::MAX_TEXT_ARTIFACT)
+                .await
+                .and_then(|capture| {
                     let diff = field(&capture, "diff");
                     let artifact = if !diff.is_empty() {
-                        artifacts::save_text(
+                        let meta = artifacts::save_text(
                             &self.s.db,
                             &self.s.home,
                             &self.thread,
@@ -505,25 +506,43 @@ impl Session {
                             &format!("Subagent {} worktree diff", spec.name),
                             "patch",
                             diff,
+                        )?;
+                        Some(
+                            meta["id"]
+                                .as_str()
+                                .ok_or("Missing patch artifact ID.")?
+                                .to_owned(),
                         )
-                        .ok()
-                        .and_then(|m| m["id"].as_str().map(str::to_owned))
                     } else {
                         None
                     };
-                    worktree_meta = json!({
+                    Ok(json!({
                         "artifactId": artifact,
                         "files": capture["files"],
                         "bytes": capture["bytes"],
                         "truncated": capture["truncated"],
-                    });
+                        "filesTruncated": capture["filesTruncated"],
+                    }))
+                });
+            match export {
+                Ok(meta) => {
+                    worktree_meta = meta;
+                    if let Err(error) = workspace::worktree_remove(&self.root, dest).await {
+                        worktree_meta["cleanupError"] = json!(error);
+                        worktree_meta["path"] = json!(dest);
+                    }
                 }
-                Err(error) => worktree_meta = json!({"error": error}),
-            }
-            if let Err(error) = workspace::worktree_remove(&self.root, dest).await {
-                worktree_meta["cleanupError"] = json!(error);
+                Err(error) => {
+                    status = "error";
+                    worktree_meta = json!({"error": error, "path": dest, "baseline": baseline});
+                    final_text = format!(
+                        "Patch export failed. Worktree kept at {}. {error}\n\n{final_text}",
+                        dest.display()
+                    );
+                }
             }
         }
+        let ok = status == "ok";
 
         // Persist full resumable record for the Subagent Audit Panel
         let edits = prior_edits.saturating_add(u64::from(child.edits_made.load(Ordering::Relaxed)));

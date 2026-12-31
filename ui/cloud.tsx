@@ -107,7 +107,13 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
           if (ev.event === 'cloud' && ev.item) session = ev.item
         },
       )
-      if (!session) throw new Error(tr('Did not receive a login session from Supabase.', 'Chưa nhận được phiên đăng nhập từ Supabase.'))
+      if (!session)
+        throw new Error(
+          tr(
+            'Did not receive a login session from Supabase.',
+            'Chưa nhận được phiên đăng nhập từ Supabase.',
+          ),
+        )
       await setCloud(session)
       if (mounted.current) {
         popup()
@@ -155,7 +161,12 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
           displayName: displayName.trim(),
         })
         if (res.needsConfirmation) {
-          setNotice(tr(`Open the confirmation email at ${res.email} to continue.`, `Mở email xác nhận tại ${res.email} để tiếp tục.`))
+          setNotice(
+            tr(
+              `Open the confirmation email at ${res.email} to continue.`,
+              `Mở email xác nhận tại ${res.email} để tiếp tục.`,
+            ),
+          )
           setTab('signin')
           return
         }
@@ -181,7 +192,11 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
 
   return (
     <Dialog
-      title={tab === 'reset' ? tr('Reset password', 'Đặt lại mật khẩu') : tr('Codey account', 'Tài khoản Codey')}
+      title={
+        tab === 'reset'
+          ? tr('Reset password', 'Đặt lại mật khẩu')
+          : tr('Codey account', 'Tài khoản Codey')
+      }
       close={() => {
         if (pending === 'email') return
         abortRef.current?.abort()
@@ -191,7 +206,11 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
       <div className="cloud-auth" data-stage={pending || tab}>
         {tab !== 'reset' && (
           <>
-            <div className="seg-control" role="group" aria-label={tr('Account mode', 'Chế độ tài khoản')}>
+            <div
+              className="seg-control"
+              role="group"
+              aria-label={tr('Account mode', 'Chế độ tài khoản')}
+            >
               {(['signin', 'signup'] as const).map((option) => (
                 <button
                   type="button"
@@ -205,7 +224,9 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
                     setNotice('')
                   }}
                 >
-                  {option === 'signin' ? tr('Sign in', 'Đăng nhập') : tr('Create account', 'Tạo tài khoản')}
+                  {option === 'signin'
+                    ? tr('Sign in', 'Đăng nhập')
+                    : tr('Create account', 'Tạo tài khoản')}
                 </button>
               ))}
             </div>
@@ -214,7 +235,12 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
                 <div className="cloud-orbit">
                   <Logo provider={pending} size={27} />
                 </div>
-                <strong>{tr(`Sign in with ${pending === 'google' ? 'Google' : 'GitHub'} in your browser`, `Đăng nhập ${pending === 'google' ? 'Google' : 'GitHub'} trong trình duyệt`)}</strong>
+                <strong>
+                  {tr(
+                    `Sign in with ${pending === 'google' ? 'Google' : 'GitHub'} in your browser`,
+                    `Đăng nhập ${pending === 'google' ? 'Google' : 'GitHub'} trong trình duyệt`,
+                  )}
+                </strong>
                 <button type="button" className="secondary" onClick={() => abortRef.current?.abort()}>
                   {tr('Cancel', 'Hủy')}
                 </button>
@@ -291,7 +317,9 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
                     minLength={tab === 'signup' ? 6 : 1}
                     autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
                     value={password}
-                    placeholder={tab === 'signup' ? tr('At least 6 characters', 'Tối thiểu 6 ký tự') : ''}
+                    placeholder={
+                      tab === 'signup' ? tr('At least 6 characters', 'Tối thiểu 6 ký tự') : ''
+                    }
                     onChange={(e) => setPassword(e.target.value)}
                   />
                 </label>
@@ -337,7 +365,11 @@ export function CloudAuthDialog({ initial = 'signin' }: { initial?: string }) {
               )}
               <button className="primary" disabled={!!pending}>
                 {pending === 'email' && <RefreshCw className="spin" size={15} />}
-                {tab === 'reset' ? tr('Send link', 'Gửi liên kết') : tab === 'signup' ? tr('Create account', 'Tạo tài khoản') : tr('Sign in', 'Đăng nhập')}
+                {tab === 'reset'
+                  ? tr('Send link', 'Gửi liên kết')
+                  : tab === 'signup'
+                    ? tr('Create account', 'Tạo tài khoản')
+                    : tr('Sign in', 'Đăng nhập')}
               </button>
             </div>
           </form>
@@ -396,7 +428,9 @@ export function CloudSettingsCard() {
           </span>
           <div className="stack grow">
             <strong>{tr('Codey account', 'Tài khoản Codey')}</strong>
-            <small>{tr('Sync tasks and preferences across devices', 'Đồng bộ việc và tùy chọn giữa các máy')}</small>
+            <small>
+              {tr('Sync tasks and preferences across devices', 'Đồng bộ việc và tùy chọn giữa các máy')}
+            </small>
           </div>
           <div className="actions">
             {(['google', 'github'] as const).map((provider) => (
@@ -404,7 +438,9 @@ export function CloudSettingsCard() {
                 type="button"
                 key={provider}
                 className="secondary cloud-social"
-                title={tr('Sign in with ', 'Đăng nhập bằng ') + (provider === 'google' ? 'Google' : 'GitHub')}
+                title={
+                  tr('Sign in with ', 'Đăng nhập bằng ') + (provider === 'google' ? 'Google' : 'GitHub')
+                }
                 onClick={() => popup('cloud', undefined, provider)}
               >
                 <Logo provider={provider} size={17} />
@@ -440,7 +476,11 @@ export function CloudSettingsCard() {
         if (op === 'cloud_import') {
           setConfirming(false)
           setCopy({ tasks: false, settings: false })
-          toast(copy.tasks ? tr(`Copied ${res.imported} tasks`, 'Đã sao chép ' + res.imported + ' việc') : tr('Preferences copied', 'Đã sao chép tùy chọn'))
+          toast(
+            copy.tasks
+              ? tr(`Copied ${res.imported} tasks`, 'Đã sao chép ' + res.imported + ' việc')
+              : tr('Preferences copied', 'Đã sao chép tùy chọn'),
+          )
         }
         if (updated.syncTasks || updated.syncSettings) void syncCloud(true)
       }

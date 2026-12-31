@@ -161,6 +161,7 @@ async function fixture() {
     if (prompt === 'fail 503' || (prompt === 'resume stream' && hits === 2))
       return res.writeHead(503).end()
     if (prompt === 'fail 401') return res.writeHead(401).end()
+    if (prompt === 'fallback 429' && body.model === 'alpha') return res.writeHead(429).end()
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const send = (delta, finish_reason = null) => {
       const value = { choices: [{ index: 0, delta, finish_reason }] }
@@ -201,7 +202,7 @@ async function fixture() {
     if (prompt === 'resume stream' && hits === 4) {
       send({ content: 'Đã ' })
       send({ content: 'ghi xong.' }, 'stop')
-    } else if (last.content === 'test effort') {
+    } else if (last.content === 'test effort' || last.content === 'fallback 429') {
       send({ content: 'ok' }, 'stop')
     } else if (last.role === 'user') {
       const code = last.content === 'code'
@@ -421,6 +422,33 @@ test(
       if (windows) {
         const item = { ...accounts[0], base: mock.url + '/changed' }
         assert.equal((await app.post({ op: 'save', kind: 'accounts', item })).status, 400)
+      }
+    })
+
+    await t.test('429 fallback logs the account that served the response', async () => {
+      const { DatabaseSync } = await import('node:sqlite')
+      const { settings } = await app.rpc('load')
+      await save('settings', { ...settings, fallbackAccount: accounts[1].id })
+      try {
+        const result = await app.run({
+          account: accounts[0].id,
+          mode: 'chat',
+          messages: messages('fallback 429'),
+        })
+        assert.equal(result.text, 'ok')
+        assert.equal(result.events.filter((e) => e.event === 'provider_fallback').length, 1)
+        const db = new DatabaseSync(join(home, 'codey.sqlite'), { readOnly: true })
+        try {
+          const row = db
+            .prepare('SELECT account_id, model FROM usage_log ORDER BY rowid DESC LIMIT 1')
+            .get()
+          assert.equal(row.account_id, accounts[1].id)
+          assert.equal(row.model, 'beta')
+        } finally {
+          db.close()
+        }
+      } finally {
+        await save('settings', settings)
       }
     })
 

@@ -166,7 +166,8 @@ export function ThinkingSettings() {
           aria-pressed={active === 'auto'}
           onClick={() => settings({ thinking: 'auto' })}
         >
-          {active === 'auto' && <Check />}{tr('Auto', 'Tự động')}
+          {active === 'auto' && <Check />}
+          {tr('Auto', 'Tự động')}
         </button>
       </div>
 

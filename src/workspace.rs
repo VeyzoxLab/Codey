@@ -935,7 +935,15 @@ async fn git_write(
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<(bool, Vec<u8>, String, bool), String> {
-    let mut command = git_base(root, args, paths);
+    git_output(git_base(root, args, paths), stdin, timeout_secs, max_bytes).await
+}
+
+async fn git_output(
+    mut command: Command,
+    stdin: Option<&[u8]>,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(bool, Vec<u8>, String, bool), String> {
     if stdin.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -958,12 +966,17 @@ async fn git_write(
             .read_to_end(&mut buf)
             .await
             .map_err(|_| "Could not read Git output.".to_string())?;
+        // Let Git finish writing even when we only keep a bounded prefix.
+        tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink())
+            .await
+            .map_err(|e| e.to_string())?;
         Ok::<Vec<u8>, String>(buf)
     };
     let read_err = async {
         let mut buf = Vec::new();
         let mut limited = stderr.take(8_192);
         let _ = limited.read_to_end(&mut buf).await;
+        let _ = tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink()).await;
         Ok::<String, String>(String::from_utf8_lossy(&buf).into_owned())
     };
     let wait = async {
@@ -1077,7 +1090,7 @@ async fn worktree_cleanup(root: &Path, dest: &Path) {
 
 /// Create a detached worktree at HEAD and overlay the current tracked diff and
 /// untracked files so the isolated agent starts from the same working state.
-pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<String, String> {
     let root = workspace(root)?;
     let (prefix, prefix_cut) = git_cmd(&root, &["rev-parse", "--show-prefix"], &[]).await?;
     if prefix_cut || !prefix.trim().is_empty() {
@@ -1119,7 +1132,14 @@ pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<(), Stri
     }
     let (ok, patch, err, cut) = git_write(
         &root,
-        &["diff", "--binary", "HEAD"],
+        &[
+            "diff",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "HEAD",
+        ],
         &[],
         None,
         15,
@@ -1206,11 +1226,48 @@ pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<(), Stri
         }
         fs::copy(&source, &target).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    let baseline = worktree_snapshot(dest).await;
+    if baseline.is_err() {
+        worktree_cleanup(&root, dest).await;
+    }
+    baseline
 }
 
-pub(crate) async fn worktree_capture(dest: &Path, max_bytes: usize) -> Result<Value, String> {
-    let _ = git_write(dest, &["add", "-N", "."], &[], None, 15, MAX_OUTPUT).await;
+// Snapshot the files, including untracked additions, without staging anything
+// in the worker's index or moving its HEAD. Both endpoints are immutable trees.
+async fn worktree_snapshot(dest: &Path) -> Result<String, String> {
+    let index = dest.with_file_name(format!("{}.index", Uuid::new_v4()));
+    let run = async |args: &[&str]| {
+        let mut cmd = git_base(dest, args, &[]);
+        cmd.env("GIT_INDEX_FILE", &index);
+        let (ok, out, err, cut) = git_output(cmd, None, 30, 4096).await?;
+        if !ok || cut {
+            return Err(format!("Could not snapshot worktree: {}", git_error(&err)));
+        }
+        Ok(out)
+    };
+    let result = async {
+        run(&["read-tree", "HEAD"]).await?;
+        run(&["add", "-A", "--", "."]).await?;
+        let tree = run(&["write-tree"]).await?;
+        let tree = String::from_utf8(tree).map_err(|e| e.to_string())?;
+        let tree = tree.trim();
+        if tree.is_empty() || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid worktree snapshot ID.".into());
+        }
+        Ok(tree.to_owned())
+    }
+    .await;
+    let _ = fs::remove_file(index);
+    result
+}
+
+pub(crate) async fn worktree_capture(
+    dest: &Path,
+    baseline: &str,
+    max_bytes: usize,
+) -> Result<Value, String> {
+    let end = worktree_snapshot(dest).await?;
     let (ok, out, err, cut) = git_write(
         dest,
         &[
@@ -1219,7 +1276,10 @@ pub(crate) async fn worktree_capture(dest: &Path, max_bytes: usize) -> Result<Va
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            "HEAD",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            baseline,
+            &end,
         ],
         &[],
         None,
@@ -1230,17 +1290,24 @@ pub(crate) async fn worktree_capture(dest: &Path, max_bytes: usize) -> Result<Va
     if !ok {
         return Err(format!("Could not read worktree diff: {}", git_error(&err)));
     }
-    let (names, names_cut) = git_cmd(dest, &["diff", "--name-only", "-z", "HEAD"], &[])
-        .await
-        .unwrap_or_default();
-    let files: Vec<Value> = git_records(&names)
-        .take(200)
-        .map(|name| json!(name))
-        .collect();
+    if cut {
+        return Err(format!(
+            "Worktree patch exceeds the {max_bytes} byte artifact limit."
+        ));
+    }
+    if baseline != end && out.is_empty() {
+        return Err("Git returned an empty patch for different worktree snapshots.".into());
+    }
+    let diff = String::from_utf8(out).map_err(|_| "Worktree patch is not valid UTF-8.")?;
+    let (names, names_cut) =
+        git_cmd(dest, &["diff", "--name-only", "-z", baseline, &end], &[]).await?;
+    let mut records = git_records(&names);
+    let files: Vec<_> = records.by_ref().take(200).collect();
     Ok(json!({
-        "diff": String::from_utf8_lossy(&out),
-        "bytes": out.len(),
-        "truncated": cut || names_cut,
+        "diff": diff,
+        "bytes": diff.len(),
+        "truncated": false,
+        "filesTruncated": names_cut || records.next().is_some(),
         "files": files,
     }))
 }
@@ -1278,12 +1345,12 @@ pub(crate) struct ExternalChange {
     pub after: Option<String>,
 }
 
-async fn git_blob(root: &Path, commit: &str, repo_path: &str) -> Result<Option<String>, String> {
+async fn git_blob(root: &Path, commit: &str, repo_path: &str) -> Result<String, String> {
     let spec = format!("{commit}:{repo_path}");
     let (ok, out, _err, cut) =
         git_write(root, &["cat-file", "blob", &spec], &[], None, 10, MAX_FILE).await?;
     if !ok {
-        return Ok(None);
+        return Err("Cannot read the pre-command blob.".into());
     }
     if cut || out.len() > MAX_FILE {
         return Err("File too large to checkpoint.".into());
@@ -1291,9 +1358,7 @@ async fn git_blob(root: &Path, commit: &str, repo_path: &str) -> Result<Option<S
     if out.contains(&0) {
         return Err("Binary file skipped.".into());
     }
-    String::from_utf8(out)
-        .map(Some)
-        .map_err(|_| "Non-UTF-8 file skipped.".into())
+    String::from_utf8(out).map_err(|_| "Non-UTF-8 file skipped.".into())
 }
 
 /// Capture a baseline for shell commands without mutating the repository.
@@ -1312,7 +1377,7 @@ pub(crate) async fn git_baseline(root: &Path) -> Option<GitBaseline> {
         .await
         .ok()?;
     let prefix = prefix.trim_end_matches(['\r', '\n']).to_owned();
-    if prefix_cut || prefix.contains("..") || prefix.chars().any(char::is_control) {
+    if prefix_cut || prefix.contains('\u{fffd}') || prefix.chars().any(char::is_control) {
         return None;
     }
     let (dirty, dirty_cut) = git_cmd(
@@ -1343,8 +1408,14 @@ pub(crate) async fn git_baseline(root: &Path) -> Option<GitBaseline> {
     };
     let (raw, raw_cut) = git_cmd(
         &root,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-        &[],
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+        ],
+        &["."],
     )
     .await
     .ok()?;
@@ -1364,46 +1435,63 @@ pub(crate) async fn git_external_changes(
     baseline: &GitBaseline,
 ) -> Result<Vec<ExternalChange>, String> {
     let root = workspace(root)?;
+    // Compare with the pre-command tree, not HEAD. A command can revert a
+    // dirty file or commit its result, leaving a clean git status.
     let (raw, cut) = git_cmd(
         &root,
         &[
-            "status",
-            "--porcelain=v1",
+            "diff",
+            "--name-status",
+            "--no-relative",
             "-z",
             "--no-renames",
-            "--untracked-files=all",
             "--ignore-submodules=all",
+            &baseline.commit,
         ],
         &["."],
     )
     .await?;
-    if cut {
+    let (others, others_cut) = git_cmd(
+        &root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+        ],
+        &["."],
+    )
+    .await?;
+    if cut || others_cut {
         return Err("Too many changed files to checkpoint.".into());
     }
+    let mut fields = git_records(&raw);
+    let tracked = std::iter::from_fn(|| Some((fields.next()?, fields.next()?)));
+    let new_files = git_records(&others)
+        .filter(|path| !baseline.untracked.contains(*path))
+        .map(|path| ("A", path));
+    let mut seen = HashSet::new();
     let mut changes = Vec::new();
-    for entry in git_records(&raw) {
-        let Some((code, path)) = entry.split_at_checked(3) else {
+    for (code, repo_path) in tracked.chain(new_files) {
+        let Some(path) = repo_path.strip_prefix(&baseline.prefix) else {
             continue;
         };
-        if !code.ends_with(' ') {
+        if !seen.insert(repo_path) || path.contains(['\u{fffd}', '\\']) {
             continue;
         }
         let rel = match relative(path) {
             Ok(rel) if !rel.as_os_str().is_empty() => rel,
             _ => continue,
         };
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        let repo_path = format!("{}{}", baseline.prefix, rel_str);
-        if repo_path.contains('\n') || repo_path.contains('\0') || repo_path.contains(':') {
-            continue;
-        }
-        let before = match git_blob(&root, &baseline.commit, &repo_path).await {
-            Ok(value) => value,
-            Err(_) => continue,
+        let before = match code {
+            "A" if !baseline.untracked.contains(repo_path) => None,
+            "M" | "D" => match git_blob(&root, &baseline.commit, repo_path).await {
+                Ok(value) => Some(value),
+                Err(_) => continue,
+            },
+            _ => continue,
         };
-        if before.is_none() && baseline.untracked.contains(&repo_path) {
-            continue;
-        }
         let after = match snapshot(&root, &rel) {
             Ok(value) => value,
             Err(_) => continue,
@@ -2107,14 +2195,23 @@ mod tests {
         fs::write(project.join("readme.md"), "dirty\n").unwrap();
         fs::write(project.join("new.txt"), "untracked\n").unwrap();
         let wt = home.join("worktrees").join("sub-1");
-        worktree_create(&project, &wt).await.unwrap();
+        let start = worktree_create(&project, &wt).await.unwrap();
         assert_eq!(fs::read_to_string(wt.join("readme.md")).unwrap(), "dirty\n");
         assert_eq!(
             fs::read_to_string(wt.join("new.txt")).unwrap(),
             "untracked\n"
         );
+        let empty = worktree_capture(&wt, &start, MAX_FILE).await.unwrap();
+        assert_eq!(empty["bytes"], 0);
+        git(&wt, &["diff", "--cached", "--exit-code"]);
         fs::write(wt.join("inside.txt"), "isolated\n").unwrap();
-        let capture = worktree_capture(&wt, 512 * 1024).await.unwrap();
+        git(&wt, &["add", "inside.txt"]);
+        git(&wt, &["commit", "-m", "isolated"]);
+        let capture = worktree_capture(&wt, &start, MAX_FILE).await.unwrap();
+        assert_eq!(capture["files"], json!(["inside.txt"]));
+        let patch = home.join("worker.patch");
+        fs::write(&patch, capture["diff"].as_str().unwrap()).unwrap();
+        git(&project, &["apply", "--check", patch.to_str().unwrap()]);
         assert!(
             capture["diff"].as_str().unwrap().contains("inside.txt"),
             "{capture}"
@@ -2126,6 +2223,15 @@ mod tests {
                 .iter()
                 .any(|f| f == "inside.txt")
         );
+        fs::write(wt.join("large.txt"), "line\n".repeat(110_000)).unwrap();
+        assert!(worktree_capture(&wt, &start, 512 * 1024).await.is_err());
+        let large = worktree_capture(&wt, &start, crate::artifacts::MAX_TEXT_ARTIFACT)
+            .await
+            .unwrap();
+        assert!(large["bytes"].as_u64().unwrap() > 512 * 1024);
+        assert_eq!(large["truncated"], false);
+        fs::write(&patch, large["diff"].as_str().unwrap()).unwrap();
+        git(&project, &["apply", "--check", patch.to_str().unwrap()]);
         worktree_remove(&project, &wt).await.unwrap();
         assert!(!wt.exists());
 
@@ -2151,6 +2257,56 @@ mod tests {
         // The pre-existing untracked file is skipped rather than risking data loss.
         assert!(!changes.iter().any(|c| c.path == Path::new("new.txt")));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shell_history_in_subfolder_includes_reverted_files_and_skips_existing_untracked() {
+        let dir = Fixture::new();
+        let project = &dir.0;
+        let sub = project.join("sub");
+        fs::create_dir_all(sub.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(project)
+                .args([
+                    "-c",
+                    "user.name=Codey Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init"]);
+        git(&["config", "core.autocrlf", "false"]);
+        fs::write(sub.join("file.txt"), "clean").unwrap();
+        fs::write(sub.join("sub/file.txt"), "other").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "initial"]);
+        fs::write(sub.join("prior.txt"), "prior").unwrap();
+        let before = git_baseline(&sub).await.unwrap();
+        fs::write(sub.join("file.txt"), "edit").unwrap();
+        fs::write(sub.join("prior.txt"), "changed").unwrap();
+        fs::write(project.join("outside.txt"), "outside").unwrap();
+        let changes = git_external_changes(&sub, &before).await.unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, Path::new("file.txt"));
+        assert_eq!(changes[0].before.as_deref(), Some("clean"));
+        assert_eq!(changes[0].after.as_deref(), Some("edit"));
+        git(&["config", "user.name", "Codey Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        let edited = git_baseline(&sub).await.unwrap();
+        fs::write(sub.join("file.txt"), "clean").unwrap();
+        let restored = git_external_changes(&sub, &edited).await.unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].before.as_deref(), Some("edit"));
+        assert_eq!(restored[0].after.as_deref(), Some("clean"));
     }
 
     #[tokio::test]

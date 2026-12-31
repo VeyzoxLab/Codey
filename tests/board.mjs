@@ -40,8 +40,7 @@ try {
   const checkbox = (name) => page.getByRole('checkbox', { name, exact: true })
   const lane = (status) => page.locator('.task-lane[data-status="' + status + '"]')
   const card = (status) => lane(status).locator('.task-card').filter({ hasText: title })
-  const navTasks = () =>
-    page.locator('aside nav button').filter({ hasText: 'Tasks' }).first().click()
+  const navTasks = () => page.locator('aside nav button').filter({ hasText: 'Tasks' }).first().click()
   const saveDialog = async () => {
     await dialog.locator('button.primary').click()
     await dialog.waitFor({ state: 'hidden' })

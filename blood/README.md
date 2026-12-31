@@ -11,7 +11,8 @@ Ba hàm được xuất trong `public/priority.wasm`:
 ## Biên dịch lại trên Windows x64
 
 ```powershell
-$env:BLOOD_CACHE_DIR="$pwd\.tools\blood-cache"
+# Blood yêu cầu thư mục cache nằm ngoài checkout.
+$env:BLOOD_CACHE_DIR = Join-Path $env:TEMP 'codey-blood-cache'
 $env:BLOOD_CC="$pwd\.tools\wasi\bin\clang.exe"
 $env:BLOOD_WASM_LD="$pwd\.tools\wasi\bin\wasm-ld.exe"
 Push-Location blood

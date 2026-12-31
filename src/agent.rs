@@ -775,13 +775,14 @@ impl Session {
 
     fn record_model_usage(
         &self,
-        provider: &str,
-        model: &str,
+        account: &Value,
         u: &usage::TokenUsage,
         ms: u128,
         ok: bool,
         round: u16,
     ) {
+        let provider = field(account, "provider");
+        let model = field(account, "model");
         let cost = usage::estimate_cost_usd(provider, model, u);
         {
             self.total_usage.lock().unwrap().add(u);
@@ -793,7 +794,7 @@ impl Session {
             "subagent_id": self.subagent.clone().unwrap_or_default(),
             "orchestrator_id": self.orchestrator,
             "provider": provider,
-            "account_id": field(&self.account, "id"),
+            "account_id": field(account, "id"),
             "model": model,
             "input_tokens": u.input_tokens,
             "output_tokens": u.output_tokens,
@@ -2403,7 +2404,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
     }
 
     let tool_tokens = usage::estimate_tools_tokens(&specs);
-    let context_window = context::context_window(&provider, &model, &config);
+    let mut context_window = context::context_window(&provider, &model, &config);
 
     let rpm_limit = config["rateLimitRpm"].as_u64().unwrap_or(0);
     let mut rounds_cap: u16 = rounds;
@@ -2541,6 +2542,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
                         secret = fb_secret;
                         provider = fb_provider;
                         model = fb_model;
+                        context_window = context::context_window(&provider, &model, &config);
                         fallback_used = true;
                         repair_attempts = 0;
                         continue;
@@ -2553,8 +2555,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
         repair_attempts = 0;
         round = round.saturating_add(1);
         ctx.record_model_usage(
-            &provider,
-            &model,
+            &a,
             &reply.usage,
             call_started.elapsed().as_millis(),
             true,
