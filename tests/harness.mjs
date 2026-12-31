@@ -236,7 +236,21 @@ try {
   await nav('Tasks')
   await delay(420)
   await page.reload()
-  await title('Lập kế hoạch ra mắt').click()
+  // Hold the transcript response so the previous composer cannot win the race.
+  const gate = Promise.withResolvers()
+  const holdThread = async (route) => {
+    if (route.request().postDataJSON()?.op === 'thread_get') await gate.promise
+    await route.continue()
+  }
+  await page.route('**/api', holdThread)
+  try {
+    await title('Lập kế hoạch ra mắt').click()
+    await page.getByTestId('opening-chat').waitFor()
+    assert.equal(await box.count(), 0)
+  } finally {
+    gate.resolve()
+    await page.unroute('**/api', holdThread)
+  }
   assert.equal(await box.inputValue(), 'Bản nháp chưa gửi')
   await byline.locator('.bot[data-motion="off"]').waitFor()
   assert.equal(await byline.evaluate((el) => el.getAnimations({ subtree: true }).length), 0)

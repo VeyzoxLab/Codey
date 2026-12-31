@@ -677,6 +677,7 @@ function Application({ initial }: { initial: Data }) {
     rank(t.priority, t.date ? (Date.parse(t.date) - day) / 86400000 : 366, Number(t.done))
   const ordered = [...scopedTasks].sort((a, b) => score(b) - score(a))
   const navigation = useRef(0)
+  const [openingChat, setOpeningChat] = useState(false)
   async function hydrate(item: Row) {
     const loaded = await serialized('threads' + item.id, () => rpc('thread_get', { id: item.id }))
     const d = latest.current
@@ -697,6 +698,7 @@ function Application({ initial }: { initial: Data }) {
     return loaded
   }
   function popup(type?: string, item?: Row, extra?: string) {
+    setOpeningChat(false)
     const token = ++navigation.current
     if (type === 'thread' && item?.unloaded) {
       void hydrate(item)
@@ -909,11 +911,17 @@ function Application({ initial }: { initial: Data }) {
     const target = p === 'chat' && latest.current.threads.find((t) => t.id === id)
     if (target && target.unloaded) {
       const token = ++navigation.current
+      setOpeningChat(true)
       void hydrate(target)
         .then((t) => {
           if (t && token === navigation.current) nav(p, id, board)
         })
-        .catch((e) => toast(message(e)))
+        .catch((e) => {
+          if (token === navigation.current) toast(message(e))
+        })
+        .finally(() => {
+          if (token === navigation.current) setOpeningChat(false)
+        })
       return
     }
     setBoardProject(p === 'tasks' ? board : '')
@@ -1326,7 +1334,12 @@ function Application({ initial }: { initial: Data }) {
               </button>
             </div>
           )}
-          {View ? (
+          {openingChat ? (
+            <div className="center" role="status" data-testid="opening-chat">
+              <LoaderCircle className="spin" />
+              {tr('Opening chat…', 'Đang mở cuộc trò chuyện…')}
+            </div>
+          ) : View ? (
             <>
               <div className="scroll" key={page + tag + scope + boardProject}>
                 <View />
