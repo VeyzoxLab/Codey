@@ -8,6 +8,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        # Initialize the runner's empty checkout with this repository's object format.
+        env:
+          GIT_DEFAULT_HASH: sha256
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
