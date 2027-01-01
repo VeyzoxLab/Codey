@@ -1767,40 +1767,32 @@ mod tests {
         }
     }
 
+    fn test_git(cwd: &Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let result = cmd.current_dir(cwd).args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
     #[tokio::test]
     async fn git_stays_within_selected_directory_and_omits_protected_files() {
         let dir = Fixture::new();
         let root = dir.0.join("dự án");
         fs::create_dir_all(root.join("sub")).unwrap();
-        let git = |args: &[&str]| {
-            let mut cmd = std::process::Command::new("git");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let result = cmd
-                .current_dir(&dir.0)
-                .args([
-                    "-c",
-                    "user.name=Codey",
-                    "-c",
-                    "user.email=test@example.org",
-                    "-c",
-                    "commit.gpgSign=false",
-                    "-c",
-                    "core.autocrlf=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        };
+        let git = |args: &[&str]| test_git(&dir.0, args);
         git(&["init", "--quiet"]);
+        git(&["config", "user.name", "Codey"]);
+        git(&["config", "user.email", "test@example.org"]);
+        git(&["config", "commit.gpgSign", "false"]);
+        git(&["config", "core.autocrlf", "false"]);
         let files = [
             ("outer.txt", "PARENT"),
             ("dự án/sub/.env.local", "HIDDEN"),
@@ -2150,19 +2142,7 @@ mod tests {
         let project = root.join("project");
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&home).unwrap();
-        let git = |cwd: &Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .current_dir(cwd)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {:?}: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
+        let git = test_git;
         git(&project, &["init"]);
         git(&project, &["config", "user.name", "Codey Test"]);
         git(&project, &["config", "user.email", "codey@example.invalid"]);
@@ -2265,25 +2245,10 @@ mod tests {
         let project = &dir.0;
         let sub = project.join("sub");
         fs::create_dir_all(sub.join("sub")).unwrap();
-        let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .current_dir(project)
-                .args([
-                    "-c",
-                    "user.name=Codey Test",
-                    "-c",
-                    "user.email=test@example.invalid",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
+        let git = |args: &[&str]| test_git(project, args);
         git(&["init"]);
+        git(&["config", "user.name", "Codey Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
         git(&["config", "core.autocrlf", "false"]);
         fs::write(sub.join("file.txt"), "clean").unwrap();
         fs::write(sub.join("sub/file.txt"), "other").unwrap();
@@ -2299,8 +2264,6 @@ mod tests {
         assert_eq!(changes[0].path, Path::new("file.txt"));
         assert_eq!(changes[0].before.as_deref(), Some("clean"));
         assert_eq!(changes[0].after.as_deref(), Some("edit"));
-        git(&["config", "user.name", "Codey Test"]);
-        git(&["config", "user.email", "test@example.invalid"]);
         let edited = git_baseline(&sub).await.unwrap();
         fs::write(sub.join("file.txt"), "clean").unwrap();
         let restored = git_external_changes(&sub, &edited).await.unwrap();

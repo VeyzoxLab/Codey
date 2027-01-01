@@ -24,6 +24,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: npm test
+        env:
+          # Avoid concurrent AppContainer cold starts on the Windows runner.
+          RUST_TEST_THREADS: '1'
       - run: powershell.exe -NoProfile -File scripts/package.ps1 -Variant community
       - run: npm run test:msix
       - run: npm run test:ui
