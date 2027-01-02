@@ -51,6 +51,7 @@ struct Session {
     mode: u8,
     max_tools: u16,
     depth: u8,
+    can_spawn: bool,
     nonce: String,
     citations: harness::CitationLedger,
     pending_images: Mutex<Vec<Value>>,
@@ -78,6 +79,7 @@ struct SubagentSpec {
     can_write: bool,
     choice: Value,
     task_id: String,
+    helpers: bool,
 }
 
 pub fn validate_model(provider: &str, model: &str) -> Res<()> {
@@ -190,6 +192,13 @@ fn reserve_subagent(used: &AtomicU8, depth: u8, enabled: bool) -> bool {
     .is_ok()
 }
 
+fn reserve_helper(used: &AtomicU8, depth: u8, enabled: bool) -> bool {
+    used.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        gate::allow_helper_subagent(depth, count, enabled).then(|| count + 1)
+    })
+    .is_ok()
+}
+
 fn refund_subagent(used: &AtomicU8) {
     used.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
         Some(count.saturating_sub(1))
@@ -215,6 +224,87 @@ fn policy_of(config: &Value) -> u8 {
 
 fn schema(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}})
+}
+
+fn subagent_specs(invoke_allowed: bool, parallel_allowed: bool) -> Vec<Value> {
+    let mut specs = Vec::new();
+    if invoke_allowed || parallel_allowed {
+        specs.push(schema(
+            "create_subagent",
+            "Create a named subagent for this turn. No task starts yet. Pass the returned id to invoke_subagent or parallel_subagents to assign work. Read-only by default. Optionally pin a different account/model/effort and link a project task for handoff.",
+            json!({
+                "name":{"type":"string"},
+                "can_write":{"type":"boolean","description":"Allow edits and commands subject to current approvals in Agent mode."},
+                "account":{"type":"string","description":"Optional account ID from connected models. Defaults to the current account."},
+                "model":{"type":"string","description":"Optional model ID available on the selected account."},
+                "effort":{"type":"string","description":"Optional reasoning effort supported by the selected model."},
+                "task_id":{"type":"string","description":"Optional project task ID. The task is marked doing and receives the subagent status and summary."}
+            }),
+            &["name"],
+        ));
+        if invoke_allowed {
+            specs.push(schema(
+                "invoke_subagent",
+                "Assign a task to a subagent created this turn. Use its returned id.",
+                json!({
+                    "agent": {"type": "string", "description": "ID returned by create_subagent."},
+                    "role": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "task_id": {"type": "string", "description": "Optional project task ID override for handoff."},
+                    "max_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
+                    "max_tools": {"type": "integer", "minimum": 1, "maximum": 300},
+                    "timeout_secs": {"type": "integer", "minimum": 15, "maximum": 900},
+                    "isolation": {"type": "string", "enum": ["read_only", "approval", "staging", "worktree"], "description": "read_only disables write/shell tools; writes require can_write. worktree runs in an isolated git worktree and returns a diff artifact."}
+                }),
+                &["agent", "prompt"],
+            ));
+            specs.push(schema(
+                "resume_subagent",
+                "Resume a truncated, timed-out, or budget-reached subagent from its saved conversation state without restarting from scratch.",
+                json!({
+                    "id": {"type": "string"},
+                    "instruction": {"type": "string"},
+                    "extra_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
+                    "extra_tools": {"type": "integer", "minimum": 1, "maximum": 300}
+                }),
+                &["id"],
+            ));
+            specs.push(schema(
+                "cancel_subagent",
+                "Cancel a running subagent by ID.",
+                json!({"id": {"type": "string"}}),
+                &["id"],
+            ));
+        }
+        if parallel_allowed {
+            specs.push(schema(
+                "parallel_subagents",
+                "Assign up to 4 independent tasks concurrently using IDs returned by create_subagent.",
+                json!({
+                    "tasks": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "agent": {"type": "string"},
+                                "role": {"type": "string"},
+                                "prompt": {"type": "string"},
+                                "task_id": {"type": "string", "description": "Optional project task ID for handoff."},
+                                "max_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
+                                "max_tools": {"type": "integer", "minimum": 1, "maximum": 300},
+                                "isolation": {"type": "string", "enum": ["read_only", "approval", "staging", "worktree"], "description": "read_only disables write/shell tools; writes require can_write."}
+                            },
+                            "required": ["agent", "prompt"],
+                            "additionalProperties": false
+                        }
+                    }
+                }),
+                &["tasks"],
+            ));
+        }
+    }
+    specs
 }
 
 fn catalog(
@@ -2244,6 +2334,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
 
         max_tools,
         depth: 0,
+        can_spawn: false,
         nonce: nonce.clone(),
         citations: harness::CitationLedger::default(),
         pending_images: Mutex::default(),
@@ -2441,80 +2532,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
             return Err("Enable Code Mode in Tools to continue".into());
         }
     } else if invoke_allowed || parallel_allowed {
-        specs.push(schema(
-            "create_subagent",
-            "Create a named subagent for this turn. No task starts yet. Pass the returned id to invoke_subagent or parallel_subagents to assign work. Read-only by default. Optionally pin a different account/model/effort and link a project task for handoff.",
-            json!({
-                "name":{"type":"string"},
-                "can_write":{"type":"boolean","description":"Allow edits and commands subject to current approvals in Agent mode."},
-                "account":{"type":"string","description":"Optional account ID from connected models. Defaults to the current account."},
-                "model":{"type":"string","description":"Optional model ID available on the selected account."},
-                "effort":{"type":"string","description":"Optional reasoning effort supported by the selected model."},
-                "task_id":{"type":"string","description":"Optional project task ID. The task is marked doing and receives the subagent status and summary."}
-            }),
-            &["name"],
-        ));
-        if invoke_allowed {
-            specs.push(schema(
-                "invoke_subagent",
-                "Assign a task to a subagent created this turn. Use its returned id.",
-                json!({
-                    "agent": {"type": "string", "description": "ID returned by create_subagent."},
-                    "role": {"type": "string"},
-                    "prompt": {"type": "string"},
-                    "task_id": {"type": "string", "description": "Optional project task ID override for handoff."},
-                    "max_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
-                    "max_tools": {"type": "integer", "minimum": 1, "maximum": 300},
-                    "timeout_secs": {"type": "integer", "minimum": 15, "maximum": 900},
-                    "isolation": {"type": "string", "enum": ["read_only", "approval", "staging", "worktree"], "description": "read_only disables write/shell tools; writes require can_write. worktree runs in an isolated git worktree and returns a diff artifact."}
-                }),
-                &["agent", "prompt"],
-            ));
-            specs.push(schema(
-                "resume_subagent",
-                "Resume a truncated, timed-out, or budget-reached subagent from its saved conversation state without restarting from scratch.",
-                json!({
-                    "id": {"type": "string"},
-                    "instruction": {"type": "string"},
-                    "extra_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
-                    "extra_tools": {"type": "integer", "minimum": 1, "maximum": 300}
-                }),
-                &["id"],
-            ));
-            specs.push(schema(
-                "cancel_subagent",
-                "Cancel a running subagent by ID.",
-                json!({"id": {"type": "string"}}),
-                &["id"],
-            ));
-        }
-        if parallel_allowed {
-            specs.push(schema(
-                "parallel_subagents",
-                "Assign up to 4 independent tasks concurrently using IDs returned by create_subagent.",
-                json!({
-                    "tasks": {
-                        "type": "array",
-                        "maxItems": 4,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "agent": {"type": "string"},
-                                "role": {"type": "string"},
-                                "prompt": {"type": "string"},
-                                "task_id": {"type": "string", "description": "Optional project task ID for handoff."},
-                                "max_rounds": {"type": "integer", "minimum": 1, "maximum": 60},
-                                "max_tools": {"type": "integer", "minimum": 1, "maximum": 300},
-                                "isolation": {"type": "string", "enum": ["read_only", "approval", "staging", "worktree"], "description": "read_only disables write/shell tools; writes require can_write."}
-                            },
-                            "required": ["agent", "prompt"],
-                            "additionalProperties": false
-                        }
-                    }
-                }),
-                &["tasks"],
-            ));
-        }
+        specs.extend(subagent_specs(invoke_allowed, parallel_allowed));
     }
     if code_allowed {
         let names = ctx
@@ -2754,44 +2772,23 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
             for call in &calls {
                 let outcome = if call.name == "code_mode" && code_allowed {
                     ctx.code(field(&call.arguments, "code").to_owned()).await
-                } else if call.name == "create_subagent" && (invoke_allowed || parallel_allowed) {
-                    ctx.create_subagent(&call.arguments)
-                } else if call.name == "invoke_subagent" && invoke_allowed {
-                    ctx.run_subagent(&call.arguments, "invoke_subagent").await
-                } else if call.name == "resume_subagent" && invoke_allowed {
-                    ctx.resume_subagent(&call.arguments, false).await
-                } else if call.name == "cancel_subagent" && invoke_allowed {
-                    let target = field(&call.arguments, "id");
-                    let cancelled =
-                        if let Some(tok) = s.subagent_cancels.lock().unwrap().get(target) {
-                            tok.cancel();
-                            true
-                        } else {
-                            false
-                        };
-                    Ok(json!({"id": target, "cancelled": cancelled}))
-                } else if call.name == "parallel_subagents" && parallel_allowed {
-                    let tasks = call.arguments["tasks"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default();
-                    if tasks.is_empty() || tasks.len() > 4 {
-                        Err("Provide between 1 and 4 subagent tasks per call.".into())
-                    } else {
-                        let futs = tasks
-                            .iter()
-                            .map(|t| ctx.run_subagent(t, "parallel_subagents"));
-                        let results = futures_util::future::join_all(futs).await;
-                        let mapped: Vec<Value> = results
-                            .into_iter()
-                            .zip(tasks.iter())
-                            .map(|(res, t)| match res {
-                                Ok(v) => v,
-                                Err(e) => json!({"agent": field(t, "agent"), "error": e}),
-                            })
-                            .collect();
-                        Ok(json!({"results": mapped}))
-                    }
+                } else if !only_code
+                    && matches!(
+                        call.name.as_str(),
+                        "create_subagent"
+                            | "invoke_subagent"
+                            | "resume_subagent"
+                            | "cancel_subagent"
+                            | "parallel_subagents"
+                    )
+                {
+                    ctx.call_subagent_tool(
+                        &call.name,
+                        &call.arguments,
+                        invoke_allowed,
+                        parallel_allowed,
+                    )
+                    .await
                 } else if !only_code {
                     ctx.call(&call.name, call.arguments.clone()).await
                 } else {
@@ -2932,6 +2929,44 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn helper_subagents_are_leaf_only_and_capped() {
+        let used = AtomicU8::new(0);
+        assert!(!reserve_helper(&used, 0, true));
+        assert!(!reserve_helper(&used, 2, true));
+        assert!(!reserve_helper(&used, 1, false));
+        for _ in 0..4 {
+            assert!(reserve_helper(&used, 1, true));
+        }
+        assert!(!reserve_helper(&used, 1, true));
+        assert_eq!(used.load(Ordering::Relaxed), 4);
+        assert!(gate::allow_helper_subagent(1, 0, true));
+        assert!(gate::allow_helper_subagent(1, 3, true));
+        assert!(!gate::allow_helper_subagent(1, 4, true));
+        assert!(!gate::allow_helper_subagent(0, 0, true));
+        assert!(!gate::allow_helper_subagent(2, 0, true));
+        assert!(!gate::allow_helper_subagent(1, 0, false));
+        let names: Vec<String> = subagent_specs(true, true)
+            .iter()
+            .map(|item| field(item, "name").to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "create_subagent",
+                "invoke_subagent",
+                "resume_subagent",
+                "cancel_subagent",
+                "parallel_subagents"
+            ]
+        );
+        let parallel_only: Vec<String> = subagent_specs(false, true)
+            .iter()
+            .map(|item| field(item, "name").to_owned())
+            .collect();
+        assert_eq!(parallel_only, ["create_subagent", "parallel_subagents"]);
+    }
 
     #[test]
     fn only_pure_local_reads_run_in_parallel() {

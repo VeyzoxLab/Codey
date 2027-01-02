@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Allow Orchestrator planner and executor stages to delegate up to 4 leaf helper subagents per stage (`create_subagent`, `invoke_subagent`, `parallel_subagents`); planner helpers stay read-only, helpers cannot spawn further agents, and all share the session budget and approval policy.
 - Lazy-load chat history: SQLite maintains `thread_headers` and triggers, `load` accepts `summary: true` for metadata-only startup, full conversations open via `thread_get`, content search runs through `thread_search`, the UI pages messages in groups of 60, and backups/archive/bulk actions hydrate unopened chats first.
 - Type the UI RPC request/result map and discriminated stream events, return every daily usage bucket for `usage_stats` with stale-response guards, and add local per-provider/model pricing overrides (`settings.modelPricing`) applied to future calls in Monitor.
 - `apply_patch` rollback now undoes each earlier edit transactionally, keeps an audit trail with `undone_at`, reports conflicting path/change IDs, and keeps restoring independent files after a conflict.

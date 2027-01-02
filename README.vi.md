@@ -46,7 +46,7 @@ Nhấn **Chọn model** cạnh nút chế độ hoặc gõ `/models`. Chọn tà
 
 Lựa chọn ở chat mới dùng làm mặc định cho lần sau. Đổi model trong một cuộc trò chuyện chỉ áp dụng cho cuộc đó. Bảng Git tạo nháp review theo đúng thư mục, tài khoản và model của chat nguồn. Mỗi yêu cầu của subagent có nút duyệt riêng. Chọn **Tạo subagent** trong menu model hoặc dùng `/subagent`. Đặt tên, chọn model và quyền, sau đó gửi tin nhắn để giao việc.
 
-Chọn **Orchestrator** hoặc `/orchestrator` để đặt model điều phối và model thực thi cho chat. Có thể chọn hai nhà cung cấp khác nhau và lưu mặc định trong Công cụ. Cả hai nhận ngữ cảnh chat cùng tệp đính kèm.
+Chọn **Orchestrator** hoặc `/orchestrator` để đặt model điều phối và model thực thi cho chat. Có thể chọn hai nhà cung cấp khác nhau và lưu mặc định trong Công cụ. Cả hai nhận ngữ cảnh chat cùng tệp đính kèm. Trong Orchestrator, cả planner và executor đều có thể giao tối đa 4 subagent helper mỗi stage (`create_subagent`, `invoke_subagent`, `parallel_subagents`); helper của planner chỉ đọc, helper không gọi thêm subagent, và tất cả dùng chung ngân sách cùng chính sách duyệt.
 
 ![Chọn model trong chat](docs/model-picker.png)
 
@@ -111,7 +111,7 @@ npm.cmd run release
 - **Chính sách duyệt Rattle & công cụ lập trình:** Chọn `ask` để duyệt thủ công, `auto_review` để tự duyệt thao tác thường như thêm và sửa Todo, hoặc `turbo` để cho phép cả lệnh hệ thống và MCP không cần hỏi. Xem [quy tắc](docs/ARCHITECTURE.md). Hỗ trợ sửa tệp cục bộ `edit_file` (có diff & hoàn tác), đọc quy tắc dự án `AGENTS.md` / `CODEY.md` / `.codey/rules.md`, bảng **Git** xem nhánh/diff/review bằng AI, autocomplete `@file` và đồng hồ ngữ cảnh chạy bằng **Blood WASM**.
 - Xem [kiến trúc và giới hạn](docs/ARCHITECTURE.md), [quy trình biên dịch Blood](blood/README.md), [chính sách Rattle](rattle/src/lib.rt) và [script kiểm chứng Linux](scripts/verify-linux.sh). Bản Windows biên dịch phần thân chính sách bằng rustc. Bản này chưa chạy trình kiểm chứng Rattle gốc, vốn [chỉ hỗ trợ Linux x86-64](https://github.com/anthropics/rattle/blob/main/rattle/README.md).
 
-[Logo tia chớp](ui/bolt.svg) có [bản xem chuyển động](docs/logo.html) độc lập. Bấm để phát lại. Chạy `npm.cmd run icon` để tạo lại [PNG](assets/codey-icon.png) và [ICO](assets/codey.ico) trước khi dựng. Chạy `.\scripts\package.ps1` sau khi thử bản Windows để cập nhật EXE, hai ZIP và SHA-256.
+[Logo tia chớp](ui/bolt.svg) có [bản xem chuyển động](docs/logo.html) độc lập. Bấm để phát lại. Chạy `npm.cmd run icon` để tạo lại [PNG](assets/codey-icon.png) và [ICO](assets/codey.ico) trước khi dựng. Chạy `npm run installer` cho Community hoặc `npm run installer:official` cho Official để tạo lại MSIX, EXE, hai ZIP và SHA-256.
 
 ![Logo Codey](docs/logo.gif)
 

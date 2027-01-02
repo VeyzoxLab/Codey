@@ -66,3 +66,8 @@ pub fn allow_budget(round: u16, max_rounds: u16, calls: u16, max_calls: u16) -> 
 pub fn allow_subagent(depth: u8, launched: u8, enabled: bool) -> bool {
     enabled && depth == 0 && launched < 24
 }
+
+#[total]
+pub fn allow_helper_subagent(depth: u8, launched: u8, enabled: bool) -> bool {
+    enabled && depth == 1 && launched < 4
+}

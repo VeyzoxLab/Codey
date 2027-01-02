@@ -26,7 +26,7 @@ Choose Chat for conversation, Plan for inspection or Agent for changes. Agents c
 
 Use **Create subagent** in the model menu or type `/subagent`. Name the agent and choose its model and permissions. Send the assignment in your next message. Agents can also create and invoke workers by ID during a turn, pin a separate account/model/effort per worker, link a project task for handoff, or run writable workers in an isolated Git worktree with the diff saved as an artifact.
 
-Choose **Orchestrator** or `/orchestrator` to select a planning and review model and a separate executor for this conversation. Both receive chat context and attachments. They can use different providers and reasoning levels. Save defaults in Tools.
+Choose **Orchestrator** or `/orchestrator` to select a planning and review model and a separate executor for this conversation. Both receive chat context and attachments. They can use different providers and reasoning levels. In orchestration, both planner and executor stages may delegate up to 4 leaf helper subagents per stage (`create_subagent`, `invoke_subagent`, `parallel_subagents`); planner helpers stay read-only, helpers cannot spawn further agents, and all share the session budget and approval policy. Save defaults in Tools.
 
 - **Ask** prompts for operations that require review.
 - **Auto Review** allows routine operations including task creation and edits. Sensitive operations still prompt.
