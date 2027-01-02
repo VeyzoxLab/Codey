@@ -63,6 +63,18 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
+pub fn is_local_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 pub async fn validate_url(raw: &str, allow_local: bool) -> Res<Url> {
     let url = Url::parse(raw.trim()).map_err(|_| "Invalid URL.")?;
     if !matches!(url.scheme(), "http" | "https") {

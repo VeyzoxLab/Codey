@@ -89,6 +89,24 @@ impl App {
         h.get("host").is_some_and(|v| v == self.host.as_str())
     }
 }
+
+fn vault_context(s: &App, req: &Value) -> Res<(String, String)> {
+    let raw = field(req, "thread").to_owned();
+    let mut project = s.project_for(&raw)?;
+    if project.is_empty() {
+        let requested = field(req, "projectId").trim();
+        if !requested.is_empty() {
+            s.db.get("projects", requested)?;
+            project = requested.to_owned();
+        }
+    }
+    let thread = if raw.is_empty() || (raw == project && s.db.find("threads", &raw)?.is_none()) {
+        String::new()
+    } else {
+        raw
+    };
+    Ok((thread, project))
+}
 pub async fn serve(home: PathBuf, port: u16) -> Res<String> {
     std::fs::create_dir_all(&home).map_err(err)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
@@ -240,10 +258,17 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
     let key = field(&req, "id");
     let data = &req["item"];
     match field(&req, "op") {
+        "thread_get" => s.db.get("threads", key),
+        "thread_search" => Ok(json!(s.db.search_threads(field(&req, "query"))?)),
         "load" => {
+            let threads = if req["summary"] == true {
+                s.db.thread_index()?
+            } else {
+                s.db.list("threads")?
+            };
             let profile = s.db.profile()?;
             Ok(
-                json!({"projects":s.db.list("projects")?, "projectTasks":s.db.list("projectTasks")?, "tasks": profile["tasks"], "threads":s.db.list("threads")?, "drafts":s.db.list("drafts")?, "accounts":s.db.list("accounts")?, "apps":s.db.list("apps")?, "settings":profile["settings"], "cloud":profile["cloud"],"cloudConfigured":s.db.cloud_config().is_ok(),"home":s.home}),
+                json!({"projects":s.db.list("projects")?, "projectTasks":s.db.list("projectTasks")?, "tasks": profile["tasks"], "threads": threads, "drafts":s.db.list("drafts")?, "accounts":s.db.list("accounts")?, "apps":s.db.list("apps")?, "settings":profile["settings"], "cloud":profile["cloud"],"cloudConfigured":s.db.cloud_config().is_ok(),"home":s.home}),
             )
         }
         "cloud_signup" => {
@@ -465,6 +490,15 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
             let mut secret = field(&item, "key").trim().to_owned();
             if secret.is_empty() && !item_id.is_empty() {
                 secret = s.db.key("apps", &item_id).unwrap_or_default();
+                if !secret.is_empty() {
+                    let old = s.db.get("apps", &item_id)?;
+                    if ["base", "provider", "url", "type"]
+                        .iter()
+                        .any(|k| field(&old, k) != field(&item, k))
+                    {
+                        return Err("Re-enter the API key when changing the service URL".into());
+                    }
+                }
             }
             if matches!(field(&item, "type"), "mcp" | "stdio") {
                 let mut bearer = secret.clone();
@@ -479,6 +513,9 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
                             mcp::fresh_credential(&s.client, &item, &secret).await?;
                         bearer = fresh;
                         if let Some(updated) = updated {
+                            if !item_id.is_empty() && s.db.find("apps", &item_id)?.is_some() {
+                                s.db.update_key("apps", &item_id, &updated)?;
+                            }
                             item["key"] = json!(updated);
                         }
                     }
@@ -505,7 +542,7 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
             let secret = s.db.key("apps", &id).unwrap_or_default();
             let (bearer, updated) = mcp::fresh_credential(&s.client, &item, &secret).await?;
             if let Some(new_secret) = updated {
-                let _ = s.db.update_key("apps", &id, &new_secret);
+                s.db.update_key("apps", &id, &new_secret)?;
             }
             let found = mcp::discover(&s.client, &item, &bearer).await?;
             item["tools"] = found["tools"].clone();
@@ -876,9 +913,8 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
                 }
                 "input" => return browser.input(&req).await,
                 "open" => {
-                    let allow_local = req["allow_local"] == true
-                        || field(&req, "url").contains("127.0.0.1")
-                        || field(&req, "url").contains("localhost");
+                    let allow_local =
+                        req["allow_local"] == true || web::is_local_url(field(&req, "url"));
                     browser
                         .open(
                             &s.client,
@@ -958,6 +994,87 @@ async fn rpc(s: &Shared, req: Value) -> Res<Value> {
             Ok(res)
         }
         "jobs_list" => Ok(json!(s.jobs.list())),
+        "vault_list" => {
+            let (thread, project) = vault_context(s, &req)?;
+            Ok(json!({"entries": vault::metadata(&s.db, &thread, &project)?}))
+        }
+        "vault_save" => {
+            let (thread, project) = vault_context(s, &req)?;
+            let name = field(data, "name").trim().to_owned();
+            if !vault::valid_name(&name) {
+                return Err("Use an environment variable name (letters, digits, underscore; max 64; not a reserved sandbox variable).".into());
+            }
+            let scope = field(data, "scope");
+            let owner = match scope {
+                "thread" if !thread.is_empty() => thread.as_str(),
+                "project" if !project.is_empty() => project.as_str(),
+                _ => return Err("Choose this chat or a project for the vault entry.".into()),
+            };
+            let value = data["value"].as_str().unwrap_or("");
+            if !value.is_empty() {
+                vault::validate_value(value)?;
+            }
+            let note = data
+                .get("note")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if note.chars().count() > 200 {
+                return Err("Vault note is limited to 200 characters.".into());
+            }
+            let existing = s.db.list("vault")?.into_iter().find(|row| {
+                field(row, "scope") == scope
+                    && field(row, "name").eq_ignore_ascii_case(&name)
+                    && match scope {
+                        "thread" => field(row, "threadId") == owner,
+                        _ => field(row, "projectId") == owner,
+                    }
+            });
+            if existing.is_none() && value.is_empty() {
+                return Err("Enter a secret value to store.".into());
+            }
+            let item_id = existing
+                .as_ref()
+                .map(|row| field(row, "id").to_owned())
+                .unwrap_or_else(id);
+            let kept_note = existing
+                .as_ref()
+                .map(|row| field(row, "note").to_owned())
+                .unwrap_or_default();
+            let mut item = json!({
+                "id": item_id,
+                "name": name,
+                "scope": scope,
+                "threadId": if scope == "thread" { owner.to_owned() } else { String::new() },
+                "projectId": if scope == "project" { owner.to_owned() } else { String::new() },
+                "note": if data.get("note").is_none() { kept_note } else { note.to_owned() },
+            });
+            if !value.is_empty() {
+                item["key"] = json!(value);
+            }
+            let saved = s.db.save("vault", item)?;
+            Ok(json!({
+                "id": field(&saved, "id"),
+                "name": field(&saved, "name"),
+                "scope": field(&saved, "scope"),
+                "note": field(&saved, "note"),
+                "updated": saved["updated"],
+            }))
+        }
+        "vault_delete" => {
+            let (thread, project) = vault_context(s, &req)?;
+            let target = s.db.get("vault", key)?;
+            let visible = match field(&target, "scope") {
+                "thread" => !thread.is_empty() && field(&target, "threadId") == thread,
+                "project" => !project.is_empty() && field(&target, "projectId") == project,
+                _ => false,
+            };
+            if !visible {
+                return Err("Vault entry not found for this conversation.".into());
+            }
+            s.db.delete("vault", key)?;
+            Ok(json!(true))
+        }
         "job_read" => s
             .jobs
             .read(key, req["tail_lines"].as_u64().unwrap_or(120) as usize),

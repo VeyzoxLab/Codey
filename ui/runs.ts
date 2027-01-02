@@ -1,12 +1,14 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import {
   type EventData,
+  type StreamEvent,
   type Row,
   type Mode,
   type Data,
   type Kind,
   labelOf,
   message,
+  isLocalCommand,
   rpc,
   stream,
   uid,
@@ -35,7 +37,7 @@ export type Envelope = {
   resumeId?: string
   routing?: Routing
 }
-type Draft = {
+export type Draft = {
   routing?: Routing | null
   id: string
   text: string
@@ -114,14 +116,16 @@ function chatContext(messages: EventData[]) {
             .filter((f) => !f.data)
             .map((f) => '\n\n<file name="' + f.name + '">\n' + f.text + '\n</file>')
             .join('') +
-          (images.length < files.filter((f) => f.data).length ? '\n[Ảnh cũ được lược bỏ]' : ''),
+          (images.length < files.filter((f) => f.data).length
+            ? tr('\n[Older images omitted]', '\n[Ảnh cũ được lược bỏ]')
+            : ''),
       }
     })
     .reverse()
 }
 // Keep one SQLite writer per row. Slow checkpoints can never replace a later final answer.
 const writers = new Map<string, Promise<unknown>>()
-export function serialized(key: string, op: () => Promise<any>): Promise<any> {
+export function serialized<T>(key: string, op: () => Promise<T>): Promise<T> {
   const task = (writers.get(key) || Promise.resolve()).catch(() => {}).then(op)
   writers.set(key, task)
   const cleanup = () => {
@@ -189,7 +193,7 @@ export function useRuns(
   async function run(
     key: string,
     params: EventData,
-    receive: (e: EventData) => void,
+    receive: (e: StreamEvent) => void,
     prepare?: () => Promise<any>,
   ) {
     if (jobs.has(key)) throw new Error(tr('This chat is already running', 'Cuộc chat này đang chạy'))
@@ -368,7 +372,7 @@ export function useRuns(
         }
     const user = { role: 'user', content: request.input, files: request.files, time: Date.now() }
     const messages = [...(thread.messages || []), user]
-    const local = request.input === '/today' || request.input.startsWith('/todo ')
+    const local = isLocalCommand(request.input)
     const selected = request.routing?.planner
     const displayAccount = selected ? get().accounts.find((v) => v.id === selected.account) : account
     const reply: EventData = {
@@ -456,7 +460,7 @@ export function useRuns(
           }
           if (ev.event === 'text') reply.content += ev.text
           if (ev.event === 'start') reply.action = ev
-          if (ev.event === 'tool') {
+          if (ev.event === 'tool' && !ev.subagent) {
             reply.logs.push({ ...ev, detail: ev.name === reply.action?.name ? reply.action.detail : '' })
             delete reply.action
           }
@@ -511,12 +515,12 @@ export function useRuns(
             }
           }
           if (ev.event === 'usage' && !ev.subagent) reply.usage = ev
-          if (ev.event === 'citation' && ev.item) {
+          if (ev.event === 'citation' && ev.item && !ev.subagent) {
             if (!reply.citations.some((c: EventData) => c.id === ev.item.id)) {
               reply.citations.push(ev.item)
             }
           }
-          if (ev.event === 'verify') reply.verifications.push(ev)
+          if (ev.event === 'verify' && !ev.subagent) reply.verifications.push(ev)
           if (ev.event === 'budget_warning') reply.warnings.push(ev)
           if (ev.event === 'budget_extended')
             reply.warnings.push({ kind: 'extended', percent: 0, limits: ev.limits })

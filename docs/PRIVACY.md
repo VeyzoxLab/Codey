@@ -2,7 +2,7 @@
 
 ## Local storage
 
-Codey keeps conversations, tasks, drafts, provider settings, logs and artifacts on this computer. The default folder is %LOCALAPPDATA%\Codey. CODEY_HOME overrides it. Directly launched executables share the default location. Windows may redirect writes by an MSIX installation into that package’s private data folder. Windows protects stored API keys with DPAPI. Chat text, task notes and logs can be readable to anyone using the same Windows profile. Keep secrets out of prompts, screenshots and command arguments.
+Codey keeps conversations, tasks, drafts, provider settings, logs and artifacts on this computer. The default folder is %LOCALAPPDATA%\Codey. CODEY_HOME overrides it. Directly launched executables share the default location. Windows may redirect writes by an MSIX installation into that package’s private data folder. Windows protects stored API keys and local vault secret values with DPAPI (Keychain or libsecret on macOS/Linux). Chat text, task notes and logs can be readable to anyone using the same Windows profile. Keep secrets out of prompts, screenshots and command arguments.
 
 ## Network connections
 

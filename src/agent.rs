@@ -65,6 +65,7 @@ struct Session {
     tools: HashMap<String, Tool>,
     uses: AtomicU16,
     created: Mutex<HashMap<String, SubagentSpec>>,
+    vault_cache: Mutex<Option<vault::VaultCache>>,
     subagents_used: AtomicU8,
 }
 
@@ -189,6 +190,13 @@ fn reserve_subagent(used: &AtomicU8, depth: u8, enabled: bool) -> bool {
     .is_ok()
 }
 
+fn refund_subagent(used: &AtomicU8) {
+    used.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+        Some(count.saturating_sub(1))
+    })
+    .ok();
+}
+
 fn tool_enabled(config: &Value, name: &str) -> bool {
     !config["disabled"]
         .as_array()
@@ -219,10 +227,17 @@ fn catalog(
     let mut out = HashMap::new();
     let mut add = |mut entry: Value, risk: u8, remote: Option<(Arc<Value>, String)>| {
         let name = field(&entry, "name").to_owned();
+        if matches!(
+            name.as_str(),
+            "run_command" | "verify_changes" | "start_background_job" | "vault_inject"
+        ) {
+            let props = &mut entry["inputSchema"]["properties"];
+            props["vault"] = json!({"type":"array","items":{"type":"string"},"description":"Optional local vault variable names to inject as environment variables for this process only. Values never reach the model or logs."});
+        }
         if cfg!(windows)
             && matches!(
                 name.as_str(),
-                "run_command" | "verify_changes" | "start_background_job"
+                "run_command" | "verify_changes" | "start_background_job" | "vault_inject"
             )
         {
             let props = &mut entry["inputSchema"]["properties"];
@@ -384,6 +399,26 @@ fn catalog(
         };
         add(spec, risk, None);
     }
+    add(
+        schema(
+            "vault_list",
+            "List local vault variable names visible to this conversation (thread and project scopes). Secret values are never returned.",
+            json!({}),
+            &[],
+        ),
+        0,
+        None,
+    );
+    add(
+        schema(
+            "vault_inject",
+            "Run a workspace shell command with selected local vault secrets injected as environment variables (use $env:NAME in PowerShell or $NAME in sh). Secret values are never shown to the model and output is redacted. Requires approval.",
+            json!({"command":{"type":"string"}}),
+            &["command"],
+        ),
+        2,
+        None,
+    );
     for spec in graph::tools() {
         let risk = if field(&spec, "name") == "graph_rebuild" {
             1
@@ -555,7 +590,7 @@ fn catalog(
                     }),
                     &["title", "head"],
                 ),
-                5,
+                2,
                 Some((app.clone(), "@app_pr".to_owned())),
             );
             add(
@@ -570,7 +605,7 @@ fn catalog(
                     }),
                     &["number", "body"],
                 ),
-                5,
+                2,
                 Some((app.clone(), "@app_comment".to_owned())),
             );
             add(
@@ -586,7 +621,7 @@ fn catalog(
                     }),
                     &["number"],
                 ),
-                5,
+                2,
                 Some((app.clone(), "@app_update".to_owned())),
             );
         } else if kind == "linear" {
@@ -610,7 +645,7 @@ fn catalog(
                     }),
                     &["issue", "body"],
                 ),
-                5,
+                2,
                 Some((app.clone(), "@app_comment".to_owned())),
             );
             add(
@@ -626,7 +661,7 @@ fn catalog(
                     }),
                     &["issue"],
                 ),
-                5,
+                2,
                 Some((app.clone(), "@app_update".to_owned())),
             );
         }
@@ -650,10 +685,12 @@ impl Drop for SubagentGuard<'_> {
     }
 }
 
-struct InputPending<'a>(&'a App, String);
+struct InputPending<'a>(&'a Session, String);
 impl Drop for InputPending<'_> {
     fn drop(&mut self) {
-        self.0.inputs.lock().unwrap().remove(&self.1);
+        self.0.s.inputs.lock().unwrap().remove(&self.1);
+        self.0
+            .emit(json!({"event":"input_end","id":self.1,"subagent":self.0.subagent}));
     }
 }
 
@@ -695,6 +732,25 @@ fn mcp_search_tools(app: &Value, query: &str) -> Value {
 impl Session {
     fn emit(&self, event: Value) {
         let _ = self.tx.send(Ok(format!("{event}\n")));
+    }
+
+    fn vault_secrets(&self) -> vault::VaultCache {
+        let mut cache = self.vault_cache.lock().unwrap();
+        if let Some(secrets) = cache.as_ref() {
+            return secrets.clone();
+        }
+        let secrets =
+            Arc::new(vault::visible(&self.s.db, &self.thread, &self.project).unwrap_or_default());
+        *cache = Some(secrets.clone());
+        secrets
+    }
+
+    fn vault_pairs(&self) -> Vec<(String, String)> {
+        vault::pairs(&self.vault_secrets())
+    }
+
+    fn redact_value(&self, value: &mut Value) {
+        vault::redact_value(value, &self.vault_pairs());
     }
 
     fn emit_usage(&self, round: u16, tokens_saved: u64) {
@@ -783,7 +839,7 @@ impl Session {
     ) {
         let provider = field(account, "provider");
         let model = field(account, "model");
-        let cost = usage::estimate_cost_usd(provider, model, u);
+        let cost = usage::configured_cost(&self.config["modelPricing"], provider, model, u);
         {
             self.total_usage.lock().unwrap().add(u);
             *self.total_cost.lock().unwrap() += cost;
@@ -936,6 +992,11 @@ impl Session {
         before: Value,
         reason: Option<&str>,
     ) -> Res<()> {
+        let secrets = self.vault_pairs();
+        let mut args = args.clone();
+        vault::redact_value(&mut args, &secrets);
+        let mut before = before;
+        vault::redact_value(&mut before, &secrets);
         let (tx, rx) = oneshot::channel();
         let key = id();
         self.s.approvals.lock().unwrap().insert(key.clone(), tx);
@@ -964,7 +1025,7 @@ impl Session {
         let (tx, rx) = oneshot::channel();
         let key = id();
         self.s.inputs.lock().unwrap().insert(key.clone(), tx);
-        let _pending = InputPending(&self.s, key.clone());
+        let _pending = InputPending(self, key.clone());
         self.emit(json!({
             "event": "input_request",
             "id": key,
@@ -974,14 +1035,7 @@ impl Session {
             "root": self.root,
         }));
         match tokio::time::timeout(Duration::from_secs(300), rx).await {
-            Ok(Ok(Some(value))) if value.is_object() => {
-                self.emit(json!({
-                    "event": "input_end",
-                    "id": key,
-                    "subagent": self.subagent,
-                }));
-                Ok(value)
-            }
+            Ok(Ok(Some(value))) if value.is_object() => Ok(value),
             Ok(Ok(_)) => Err("MCP input request was cancelled.".into()),
             _ => Err("MCP input request was cancelled or timed out.".into()),
         }
@@ -1040,9 +1094,11 @@ impl Session {
                 | "apply_patch"
                 | "git_status"
                 | "git_diff"
+                | "git_log"
                 | "git_commit"
                 | "git_branch"
                 | "run_command"
+                | "vault_inject"
                 | "verify_changes"
                 | "start_background_job"
                 | "graph_overview"
@@ -1056,9 +1112,21 @@ impl Session {
         }
         let command = matches!(
             name,
-            "run_command" | "verify_changes" | "start_background_job"
+            "run_command" | "verify_changes" | "start_background_job" | "vault_inject"
         );
         let extra = command && sandbox::Access::requested(&args)?;
+        let vault_names = if command {
+            vault::requested_names(&args)?
+        } else {
+            Vec::new()
+        };
+        if name == "vault_inject" && vault_names.is_empty() {
+            return Err("List at least one vault variable in vault.".into());
+        }
+        let vault_requested = name == "vault_inject" || !vault_names.is_empty();
+        if vault_requested {
+            *self.vault_cache.lock().unwrap() = None;
+        }
         if name == "verify_changes" {
             let explicit = field(&args, "command").trim().to_owned();
             let cfg_cmd = field(&self.config, "verifyCommand").trim().to_owned();
@@ -1120,6 +1188,14 @@ impl Session {
             _ => policy_of(config),
         };
         let base_decision = gate::gate_policy(self.mode, tool.risk, policy, true);
+        if base_decision == 0 {
+            return Err("Tool is unavailable in this mode.".into());
+        }
+        let vault_env = if vault_requested {
+            vault::resolve(&self.s.db, &self.thread, &self.project, &vault_names)?
+        } else {
+            Vec::new()
+        };
         let sensitive = if policy == 1 {
             harness::sensitive_reason(name, &args)
         } else {
@@ -1129,18 +1205,23 @@ impl Session {
         let rules = current.get("approvalRules").cloned().unwrap_or(Value::Null);
         let rule_allowed = base_decision != 0
             && !extra
+            && !vault_requested
             && !external_write
             && harness::allowed_by_rule(&rules, name, &args);
         let needs_review = !rule_allowed
             && (extra
+                || vault_requested
                 || base_decision == 2
                 || (base_decision == 1 && sensitive.is_some())
                 || (external_write && base_decision != 0));
-        let approval_label = if base_decision == 0 {
-            return Err("Tool is unavailable in this mode.".into());
-        } else if needs_review {
+        let approval_label = if needs_review {
             let before = draft.as_ref().map(|d| d.preview()).unwrap_or(Value::Null);
-            self.approval(name, &args, tool, before, sensitive).await?;
+            let reason = if vault_requested {
+                Some("Vault secret injection requires approval.")
+            } else {
+                sensitive
+            };
+            self.approval(name, &args, tool, before, reason).await?;
             "approved"
         } else if rule_allowed && policy != 2 {
             "rule"
@@ -1155,10 +1236,12 @@ impl Session {
         }
 
         if self.s.hook.enabled() {
+            let mut hook_args = args.clone();
+            self.redact_value(&mut hook_args);
             self.s
                 .hook
                 .check(json!({
-                    "event":"PreToolUse","tool":name,"args":args,"thread":self.thread,
+                    "event":"PreToolUse","tool":name,"args":hook_args,"thread":self.thread,
                     "projectId":self.project,"subagent":self.subagent,"approval":approval_label,
                     "workspace":self.root
                 }))
@@ -1276,7 +1359,7 @@ impl Session {
             if self.s.db.get("apps", key)? != **app {
                 return Err("Connection changed".into());
             }
-            let raw = if original.is_empty() {
+            let mut raw = if original.is_empty() {
                 let secret = self.s.db.key("apps", key)?;
                 apps::issues(&self.s.client, app, &secret).await?
             } else if original == "@search" {
@@ -1347,6 +1430,7 @@ impl Session {
                     _ => self.call_mcp_tool(app, &bearer, original, args).await?,
                 }
             };
+            self.redact_value(&mut raw);
             let source = if original.is_empty() {
                 "issues"
             } else if original.starts_with("@app_") {
@@ -1360,7 +1444,7 @@ impl Session {
                 field(app, "url"),
                 &raw.to_string(),
             );
-            self.emit(json!({"event": "citation", "item": cit}));
+            self.emit(json!({"event": "citation", "item": cit, "subagent": self.subagent}));
             let wrapped = harness::wrap_untrusted(
                 &self.nonce,
                 source,
@@ -1371,14 +1455,16 @@ impl Session {
             return Ok((wrapped, approval_label));
         }
 
-        let shell_baseline =
-            if matches!(name, "run_command" | "verify_changes") && self.root.is_dir() {
-                workspace::git_baseline(&self.root).await
-            } else {
-                None
-            };
+        let shell_baseline = if matches!(name, "run_command" | "verify_changes" | "vault_inject")
+            && self.root.is_dir()
+        {
+            workspace::git_baseline(&self.root).await
+        } else {
+            None
+        };
         let sub_id = self.subagent.clone().unwrap_or_default();
         let value = match name {
+            "vault_list" => Value::Array(vault::metadata(&self.s.db, &self.thread, &self.project)?),
             "read_skill" => crate::skills::read_in(&self.root, field(&args, "id"))?,
             "list_tasks" | "add_task" | "update_task" | "delete_task" => self.task(name, &args)?,
             "memory_save" => memory::save_memory(&self.s.db, &self.root, &args)?,
@@ -1431,7 +1517,7 @@ impl Session {
                 field(&args, "content"),
             )?,
             "web_search" => {
-                let raw = web::search(
+                let mut raw = web::search(
                     &self.s.client,
                     field(&args, "query"),
                     args["max_results"].as_u64().unwrap_or(8) as usize,
@@ -1439,6 +1525,7 @@ impl Session {
                     field(&self.config, "searchEndpoint"),
                 )
                 .await?;
+                self.redact_value(&mut raw);
                 for r in raw["results"].as_array().into_iter().flatten().take(5) {
                     let cit = self.citations.register(
                         "web",
@@ -1446,7 +1533,7 @@ impl Session {
                         field(r, "url"),
                         field(r, "snippet"),
                     );
-                    self.emit(json!({"event": "citation", "item": cit}));
+                    self.emit(json!({"event": "citation", "item": cit, "subagent": self.subagent}));
                 }
                 let spilled = artifacts::spill_if_large(
                     &self.s.db,
@@ -1467,20 +1554,21 @@ impl Session {
             }
             "web_fetch" => {
                 let url = field(&args, "url");
-                let raw = web::fetch(
+                let mut raw = web::fetch(
                     &self.s.client,
                     url,
                     args["max_chars"].as_u64().unwrap_or(14_000) as usize,
                     args["allow_local"] == true,
                 )
                 .await?;
+                self.redact_value(&mut raw);
                 let cit = self.citations.register(
                     "web",
                     field(&raw, "title"),
                     field(&raw, "url"),
                     field(&raw, "text"),
                 );
-                self.emit(json!({"event": "citation", "item": cit}));
+                self.emit(json!({"event": "citation", "item": cit, "subagent": self.subagent}));
                 let spilled = artifacts::spill_if_large(
                     &self.s.db,
                     &self.s.home,
@@ -1500,7 +1588,7 @@ impl Session {
                 if browser.manual {
                     return Err("The user has taken control. Stop browser actions until the user hands back control.".into());
                 }
-                let raw = match name {
+                let mut raw = match name {
                     "browser_open" => {
                         browser
                             .open(
@@ -1607,6 +1695,7 @@ impl Session {
                     }
                     _ => browser.close().await?,
                 };
+                self.redact_value(&mut raw);
                 if !field(&raw, "url").is_empty() {
                     let cit = self.citations.register(
                         "browser",
@@ -1614,20 +1703,25 @@ impl Session {
                         field(&raw, "url"),
                         field(&raw, "text"),
                     );
-                    self.emit(json!({"event": "citation", "item": cit}));
+                    self.emit(json!({"event": "citation", "item": cit, "subagent": self.subagent}));
                 }
                 let origin_url = field(&raw, "url").to_owned();
                 harness::wrap_untrusted(&self.nonce, name, &origin_url, None, raw)
             }
-            "start_background_job" => self.s.jobs.start(
-                &self.s.home,
-                &self.root,
-                &self.project,
-                field(&args, "command"),
-                field(&args, "label"),
-                args["timeout_secs"].as_u64().unwrap_or(300),
-                access,
-            )?,
+            "start_background_job" => {
+                let redact = self.vault_pairs();
+                self.s.jobs.start(
+                    &self.s.home,
+                    &self.root,
+                    &self.project,
+                    field(&args, "command"),
+                    field(&args, "label"),
+                    args["timeout_secs"].as_u64().unwrap_or(300),
+                    access,
+                    vault_env.clone(),
+                    redact,
+                )?
+            }
             "list_background_jobs" => Value::Array(
                 self.s
                     .jobs
@@ -1719,8 +1813,16 @@ impl Session {
                     .as_u64()
                     .unwrap_or(180)
                     .clamp(15, 600);
-                let raw =
-                    workspace::command_timeout(&self.root, cmd, access, verify_timeout).await?;
+                let mut raw = workspace::command_timeout(
+                    &self.root,
+                    cmd,
+                    access,
+                    verify_timeout,
+                    &vault_env,
+                    &self.vault_pairs(),
+                )
+                .await?;
+                self.redact_value(&mut raw);
                 let passed = raw["success"] == true;
                 if passed {
                     self.verified_after_edit.store(true, Ordering::Relaxed);
@@ -1748,6 +1850,7 @@ impl Session {
                 };
                 self.emit(json!({
                     "event": "verify",
+                    "subagent": self.subagent,
                     "command": cmd,
                     "passed": passed,
                     "exitCode": raw["exit_code"],
@@ -1788,15 +1891,26 @@ impl Session {
                 }
             }
             _ => {
-                let mut raw = if name == "run_command" {
-                    workspace::command(&self.root, field(&args, "command"), access).await?
+                let mut raw = if name == "run_command" || name == "vault_inject" {
+                    workspace::command(
+                        &self.root,
+                        field(&args, "command"),
+                        access,
+                        &vault_env,
+                        &self.vault_pairs(),
+                    )
+                    .await?
                 } else {
                     workspace::call(&self.root, name, args).await?
                 };
-                if matches!(name, "read_file" | "search_files" | "git_diff") {
+                self.redact_value(&mut raw);
+                if matches!(name, "read_file" | "search_files" | "git_diff" | "git_log") {
                     raw = harness::tag_workspace_untrusted(&self.nonce, name, raw);
                 }
-                if matches!(name, "search_files" | "git_diff" | "run_command") {
+                if matches!(
+                    name,
+                    "search_files" | "git_diff" | "git_log" | "run_command" | "vault_inject"
+                ) {
                     raw = artifacts::spill_if_large(
                         &self.s.db,
                         &self.s.home,
@@ -1858,18 +1972,26 @@ impl Session {
 
     async fn call(&self, name: &str, args: Value) -> Res<Value> {
         let started = std::time::Instant::now();
-        let args_str = args.to_string();
+        let secrets = self.vault_pairs();
+        let args_str = vault::redact_text(&args.to_string(), &secrets);
         let detail = ["path", "title", "query", "command", "url", "node"]
             .iter()
             .find_map(|k| args[*k].as_str())
             .unwrap_or("");
+        let detail = vault::redact_text(detail, &secrets);
         if self.activity {
-            self.emit(json!({"event":"start","name":name,"detail":clip(detail,200)}));
+            self.emit(json!({"event":"start","name":name,"detail":clip(&detail,200)}));
         }
         let result = tokio::select! {
             _ = self.stop.cancelled() => Err("Stopped".into()),
             r = self.dispatch(name, args) => r
         };
+        let result = result
+            .map(|(mut value, label)| {
+                vault::redact_value(&mut value, &self.vault_pairs());
+                (value, label)
+            })
+            .map_err(|error| vault::redact_text(&error, &self.vault_pairs()));
         let elapsed = started.elapsed().as_millis();
         let (ok, approval_label, summary, bytes_out, art_id, err_msg) = match &result {
             Ok((v, appr)) => {
@@ -1923,6 +2045,7 @@ impl Session {
         }));
         self.emit(json!({
             "event": "tool",
+            "subagent": self.subagent,
             "name": name,
             "ms": elapsed,
             "ok": ok,
@@ -1952,7 +2075,8 @@ impl Session {
         })
         .await
         .map_err(err)?;
-        self.emit(json!({"event":"tool","name":"code_mode","ok":result.is_ok(),"summary":clip(&source,3000)}));
+        let summary_source = vault::redact_text(&source, &self.vault_pairs());
+        self.emit(json!({"event":"tool","subagent":self.subagent,"name":"code_mode","ok":result.is_ok(),"summary":clip(&summary_source,3000)}));
         result
     }
 }
@@ -1974,6 +2098,8 @@ fn parallel_read_safe(name: &str) -> bool {
             | "search_files"
             | "git_status"
             | "git_diff"
+            | "git_log"
+            | "vault_list"
             | "list_tasks"
             | "memory_search"
             | "scratchpad_read"
@@ -2036,8 +2162,15 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
     let config = s.db.get_in(&scope, "settings", "main")?;
     let thread_name = field(&req, "thread").to_owned();
     let project_name = s.project_for(&thread_name)?;
+    let local = req["script"].as_str().is_none()
+        && (field(&req, "account").is_empty()
+            || req["messages"]
+                .as_array()
+                .and_then(|items| items.last())
+                .is_some_and(|m| is_todo_command(field(m, "content").trim())));
+    let uses_model = !local && req["script"].as_str().is_none();
     let mut budget_config = config.clone();
-    if !thread_name.is_empty() {
+    if uses_model && !thread_name.is_empty() {
         let (spent_tokens, spent_cost) = s.db.usage_for_thread(&thread_name)?;
         budget_config = apply_spent_budget(
             &budget_config,
@@ -2048,7 +2181,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
             "Chat",
         )?;
     }
-    if !project_name.is_empty() {
+    if uses_model && !project_name.is_empty() {
         let (spent_tokens, spent_cost) = s.db.usage_for_project(&project_name)?;
         budget_config = apply_spent_budget(
             &budget_config,
@@ -2072,12 +2205,6 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
         "agent" | "code" => 2,
         _ => 0,
     };
-    let local = req["script"].as_str().is_none()
-        && (field(&req, "account").is_empty()
-            || req["messages"]
-                .as_array()
-                .and_then(|items| items.last())
-                .is_some_and(|m| is_todo_command(field(m, "content").trim())));
     let root = if mode == 0 || local {
         PathBuf::new()
     } else {
@@ -2131,6 +2258,7 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
         tools,
         uses: AtomicU16::new(0),
         created: Mutex::default(),
+        vault_cache: Mutex::new(None),
         subagents_used: AtomicU8::new(0),
     });
 
@@ -2420,30 +2548,37 @@ pub async fn run(s: Arc<App>, req: Value, tx: Stream, stop: CancellationToken) -
         if ctx.activity {
             ctx.emit(json!({"event": "round", "round": round + 1}));
         }
-        if !gate::allow_budget(
-            round,
-            rounds_cap,
-            ctx.uses.load(Ordering::Relaxed),
-            max_tools,
-        ) {
-            let st = ctx.budget.status(round);
-            match ctx.request_budget_extension(&st).await {
-                Ok(true) => {
-                    let ext = ctx.budget.extend();
-                    rounds_cap = ext["softRounds"].as_u64().unwrap_or(rounds_cap as u64) as u16;
-                    ctx.emit(json!({"event": "budget_extended", "limits": ext}));
-                    history.push(json!({"role": "user", "content": "User granted +50% additional budget. Continue cleanly."}));
-                }
-                _ => {
-                    let cp = ctx
-                        .save_checkpoint("budget", &prompt, &recent_actions, round)
-                        .await;
-                    ctx.emit(json!({
-                        "event": "text",
-                        "text": format!("\n\nPaused after reaching the session budget and saved a **Checkpoint** (`{}`). Click **Resume from Checkpoint** to continue.", cp["artifactId"].as_str().unwrap_or("scratchpad"))
-                    }));
-                    return Ok(());
-                }
+        let used = ctx.uses.load(Ordering::Relaxed);
+        if !gate::allow_budget(round, rounds_cap, used, max_tools) {
+            let exhausted = used >= max_tools || rounds_cap >= 200;
+            let granted = if exhausted {
+                false
+            } else {
+                let st = ctx.budget.status(round);
+                matches!(ctx.request_budget_extension(&st).await, Ok(true))
+            };
+            if granted {
+                let ext = ctx.budget.extend();
+                rounds_cap = ext["softRounds"].as_u64().unwrap_or(rounds_cap as u64) as u16;
+                ctx.emit(json!({"event": "budget_extended", "limits": ext}));
+                history.push(json!({"role": "user", "content": "User granted +50% additional budget. Continue cleanly."}));
+            } else {
+                let cp = ctx
+                    .save_checkpoint("budget", &prompt, &recent_actions, round)
+                    .await;
+                let message = if exhausted {
+                    format!(
+                        "\n\nReached the tool-call safety limit ({max_tools} calls) and saved a **Checkpoint** (`{}`). Click **Resume from Checkpoint** to continue.",
+                        cp["artifactId"].as_str().unwrap_or("scratchpad")
+                    )
+                } else {
+                    format!(
+                        "\n\nPaused after reaching the session budget and saved a **Checkpoint** (`{}`). Click **Resume from Checkpoint** to continue.",
+                        cp["artifactId"].as_str().unwrap_or("scratchpad")
+                    )
+                };
+                ctx.emit(json!({"event": "text", "text": message}));
+                return Ok(());
             }
         }
         if rpm_limit > 0 && s.db.recent_rpm(60_000).unwrap_or(0) >= rpm_limit {

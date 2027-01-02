@@ -549,8 +549,23 @@ mod tests {
         .unwrap();
         assert_eq!(search_memories(&db, ws, &json!({})).unwrap().len(), 2);
         assert_eq!(search_memories(&db, other, &json!({})).unwrap().len(), 1);
-        delete_memory(&db, &json!({"id": field(&m1, "id")})).unwrap();
+        let updated = save_memory(
+            &db,
+            ws,
+            &json!({"key":"test_cmd","content":"cargo test --release","scope":"workspace","category":"fact"}),
+        )
+        .unwrap();
+        assert_eq!(field(&updated, "id"), field(&m1, "id"));
+        assert_eq!(field(&updated, "key"), "test_cmd");
+        assert_eq!(search_memories(&db, ws, &json!({})).unwrap().len(), 2);
+        let by_key = search_memories(&db, ws, &json!({"query":"test_cmd"})).unwrap();
+        assert_eq!(by_key.len(), 1);
+        assert_eq!(field(&by_key[0], "content"), "cargo test --release");
+        delete_memory(&db, &json!({"key":"test_cmd"})).unwrap();
         assert_eq!(search_memories(&db, ws, &json!({})).unwrap().len(), 1);
+        let remaining = search_memories(&db, ws, &json!({})).unwrap();
+        delete_memory(&db, &json!({"id": field(&remaining[0], "id")})).unwrap();
+        assert!(search_memories(&db, ws, &json!({})).unwrap().is_empty());
 
         write_scratchpad(&db, "thread", "t1", ws, "step 1", "replace").unwrap();
         write_scratchpad(&db, "thread", "t1", ws, "step 2", "append").unwrap();

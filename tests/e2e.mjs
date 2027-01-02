@@ -272,7 +272,14 @@ test(
       const task = events.find((e) => e.event === 'task').item
       assert.equal(task.title, 'Viết kiểm thử')
       assert.match((await app.run({ messages: messages('/today') })).text, /Viết kiểm thử/)
-      await save('threads', { title: 'E2E', messages: messages('Xin chào') })
+      const saved = await save('threads', { title: 'E2E', messages: messages('Xin chào') })
+      const index = await app.rpc('load', { summary: true })
+      const entry = index.threads.find((t) => t.id === saved.id)
+      assert.equal(entry.unloaded, true)
+      assert.deepEqual(entry.messages, [])
+      assert.ok((await app.rpc('thread_search', { query: 'CHÀO' })).includes(saved.id))
+      assert.equal((await app.post({ op: 'save', kind: 'threads', item: entry })).status, 400)
+      assert.deepEqual(await app.rpc('thread_get', { id: saved.id }), saved)
       assert.equal(mock.traffic.length, 0)
     })
 

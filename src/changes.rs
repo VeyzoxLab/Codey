@@ -259,7 +259,8 @@ fn open(home: &Path) -> Result<Connection> {
             before_text TEXT, after_text TEXT NOT NULL,
             added INTEGER NOT NULL, removed INTEGER NOT NULL,
             subagent_id TEXT NOT NULL DEFAULT '',
-            deleted INTEGER NOT NULL DEFAULT 0
+            deleted INTEGER NOT NULL DEFAULT 0,
+            mode INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS by_workspace ON edits(root);
         CREATE INDEX IF NOT EXISTS active_file ON edits(root,path) WHERE undone_at IS NULL;
@@ -276,7 +277,25 @@ fn open(home: &Path) -> Result<Connection> {
         "ALTER TABLE edits ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    let _ = db.execute(
+        "ALTER TABLE edits ADD COLUMN mode INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
     Ok(db)
+}
+
+#[cfg(unix)]
+fn file_mode(path: &Path) -> i64 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.permissions().mode() & 0o7777) as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(not(unix))]
+fn file_mode(_path: &Path) -> i64 {
+    0
 }
 
 fn now() -> i64 {
@@ -358,9 +377,14 @@ pub fn apply_with_subagent(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let id = Uuid::new_v4().to_string();
+        let mode = if expected.is_some() {
+            file_mode(&draft.root.join(&draft.path))
+        } else {
+            0
+        };
         tx.execute(
-            "INSERT INTO edits(id,root,path,thread,updated,before_text,after_text,added,removed,subagent_id)
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT INTO edits(id,root,path,thread,updated,before_text,after_text,added,removed,subagent_id,mode)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![
                 id,
                 as_text(&draft.root)?,
@@ -372,6 +396,7 @@ pub fn apply_with_subagent(
                 draft.diff.added as i64,
                 draft.diff.removed as i64,
                 subagent_id,
+                mode,
             ],
         )
         .map_err(db_error)?;
@@ -427,9 +452,14 @@ pub fn record_external(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
     let id = Uuid::new_v4().to_string();
+    let mode = if before.is_some() {
+        file_mode(&root.join(&rel))
+    } else {
+        0
+    };
     tx.execute(
-        "INSERT INTO edits(id,root,path,thread,updated,before_text,after_text,added,removed,subagent_id,deleted)
-                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        "INSERT INTO edits(id,root,path,thread,updated,before_text,after_text,added,removed,subagent_id,deleted,mode)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
             id,
             as_text(&root)?,
@@ -442,6 +472,7 @@ pub fn record_external(
             diff.removed as i64,
             subagent_id,
             if deleted { 1 } else { 0 },
+            mode,
         ],
     )
     .map_err(db_error)?;
@@ -720,7 +751,11 @@ fn parse_patch(text: &str) -> Result<Vec<PatchOp>> {
                     index += 1;
                     continue;
                 }
-                let (prefix, rest) = raw.split_at(1);
+                let Some((prefix, rest)) = raw.split_at_checked(1) else {
+                    return Err(format!(
+                        "Invalid Update File line (expected space, +, - or @@): {raw}"
+                    ));
+                };
                 let hunk = current.get_or_insert_with(Hunk::default);
                 match prefix {
                     " " => {
@@ -877,9 +912,14 @@ fn write_patch_file(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let id = Uuid::new_v4().to_string();
+        let mode = if expected.is_some() {
+            file_mode(&root.join(&file.path))
+        } else {
+            0
+        };
         tx.execute(
-            "INSERT INTO edits(id,root,path,thread,updated,before_text,after_text,added,removed,subagent_id,deleted)
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            "INSERT INTO edits(id,root,path,thread,updated,before_text,after_text,added,removed,subagent_id,deleted,mode)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 id,
                 as_text(root)?,
@@ -892,6 +932,7 @@ fn write_patch_file(
                 file.diff.removed as i64,
                 subagent_id,
                 if file.deleted { 1 } else { 0 },
+                mode,
             ],
         )
         .map_err(db_error)?;
@@ -916,8 +957,28 @@ fn write_patch_file(
     }))
 }
 
+fn rollback_patch(home: &Path, root: &Path, applied: &[(PathBuf, String)]) -> String {
+    if applied.is_empty() {
+        return "No earlier files were changed.".into();
+    }
+    let mut failures = Vec::new();
+    for (path, id) in applied.iter().rev() {
+        if let Err(error) = undo(home, root, id) {
+            failures.push(format!("{} (change {id}): {error}", path.display()));
+        }
+    }
+    if failures.is_empty() {
+        "Earlier files were restored.".into()
+    } else {
+        format!(
+            "Rollback incomplete. Review retained history for {}",
+            failures.join("; ")
+        )
+    }
+}
+
 /// Apply every file in the patch after re-verifying all snapshots. If a later
-/// file fails, earlier files and their history rows are restored.
+/// file fails, undo earlier changes and report any conflicts.
 pub fn apply_patch_with_subagent(
     home: &Path,
     draft: &PatchDraft,
@@ -935,7 +996,7 @@ pub fn apply_patch_with_subagent(
             ));
         }
     }
-    let mut applied: Vec<(&PatchFile, Option<String>)> = Vec::new();
+    let mut applied = Vec::new();
     let mut files_json = Vec::new();
     let mut changes = Vec::new();
     let mut added = 0i64;
@@ -951,24 +1012,30 @@ pub fn apply_patch_with_subagent(
                     removed += file.diff.removed as i64;
                 }
                 files_json.push(value);
-                applied.push((file, change_id));
+                if let Some(id) = change_id {
+                    applied.push((file.path.clone(), id));
+                }
             }
             Err(error) => {
-                for (previous, change_id) in applied.iter().rev() {
-                    let _ = workspace::replace(
+                let mut recovery = rollback_patch(home, &draft.root, &applied);
+                if let Ok(Some(current)) = workspace::snapshot(&draft.root, &file.path)
+                    && Some(current.as_str()) == file.after.as_deref()
+                {
+                    match workspace::replace(
                         &draft.root,
-                        &previous.path,
-                        previous.after.as_deref(),
-                        previous.before.as_deref(),
-                    );
-                    if let Some(change_id) = change_id
-                        && let Ok(db) = open(home)
-                    {
-                        let _ = db.execute("DELETE FROM edits WHERE id=?1", [change_id]);
+                        &file.path,
+                        file.after.as_deref(),
+                        file.before.as_deref(),
+                    ) {
+                        Ok(()) => recovery.push_str(&format!(" Restored {}.", file.path.display())),
+                        Err(restore_error) => recovery.push_str(&format!(
+                            " Could not restore {} ({restore_error}).",
+                            file.path.display()
+                        )),
                     }
                 }
                 return Err(format!(
-                    "apply_patch failed for {}: {error}. Earlier files were restored.",
+                    "apply_patch failed for {}: {error}. {recovery}",
                     file.path.display()
                 ));
             }
@@ -1047,15 +1114,16 @@ struct Edit {
     after: String,
     newer: bool,
     deleted: bool,
+    mode: Option<u32>,
 }
 
 impl Edit {
     fn load(db: &Connection, root: &Path, id: &str) -> Result<Self> {
-        let (meta, before, after, newer) = db
+        let (meta, before, after, mode, newer) = db
             .query_row(
                 &format!(
                     "
-            SELECT {SUMMARY}, before_text, after_text,
+            SELECT {SUMMARY}, before_text, after_text, mode,
                 EXISTS(SELECT 1 FROM edits newer WHERE newer.root=e.root
                     AND newer.path=e.path AND newer.rowid>e.rowid AND newer.undone_at IS NULL) AS newer
             FROM edits e WHERE id=?1 AND root=?2"
@@ -1066,6 +1134,7 @@ impl Edit {
                         summary(row)?,
                         row.get("before_text")?,
                         row.get("after_text")?,
+                        row.get::<_, i64>("mode")?,
                         row.get::<_, i64>("newer")? != 0,
                     ))
                 },
@@ -1083,6 +1152,7 @@ impl Edit {
             after,
             newer,
             deleted,
+            mode: (mode != 0).then_some(mode as u32),
         })
     }
 
@@ -1141,6 +1211,14 @@ pub fn undo(home: &Path, root: &Path, id: &str) -> Result<Value> {
     .map_err(db_error)?;
     if edit.deleted {
         commit(tx, &root, &edit.path, None, edit.before.as_deref())?;
+        #[cfg(unix)]
+        if let Some(mode) = edit.mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ =
+                fs::set_permissions(root.join(&edit.path), std::fs::Permissions::from_mode(mode));
+        }
+        #[cfg(not(unix))]
+        let _ = edit.mode;
     } else {
         commit(
             tx,
@@ -1242,6 +1320,32 @@ mod tests {
     }
 
     #[test]
+    fn rollback_reports_conflicts_and_continues_without_losing_history() {
+        let f = Fixture::new();
+        let first = f.edit("ours");
+        let other = capture(&f.root, &json!({"path":"other.txt","content":"new"})).unwrap();
+        let saved = apply(&f.home, &other, "test").unwrap();
+        let second = saved["change"]["id"].as_str().unwrap().to_owned();
+        fs::write(f.root.join("other.txt"), "external").unwrap();
+        let report = rollback_patch(
+            &f.home,
+            &f.root,
+            &[
+                ("test.txt".into(), first.clone()),
+                ("other.txt".into(), second.clone()),
+            ],
+        );
+        assert!(report.contains("incomplete") && report.contains("other.txt"));
+        assert!(!f.root.join("test.txt").exists());
+        assert_eq!(
+            fs::read_to_string(f.root.join("other.txt")).unwrap(),
+            "external"
+        );
+        assert_eq!(detail(&f.home, &f.root, &first).unwrap()["undone"], true);
+        assert_eq!(detail(&f.home, &f.root, &second).unwrap()["undone"], false);
+    }
+
+    #[test]
     fn external_shell_changes_can_be_journaled_and_undone() {
         let f = Fixture::new();
         let path = f.root.join("shell.txt");
@@ -1290,6 +1394,33 @@ mod tests {
         assert_eq!(deleted["deleted"], true);
         undo(&f.home, &f.root, deleted["id"].as_str().unwrap()).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "before\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_restores_deleted_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        let path = f.root.join("run.sh");
+        fs::write(&path, "#!/bin/sh\necho ok\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let draft = capture_patch(
+            &f.root,
+            &json!({"patch":"*** Begin Patch\n*** Delete File: run.sh\n*** End Patch\n"}),
+        )
+        .unwrap();
+        let applied = apply_patch_with_subagent(&f.home, &draft, "thread", "").unwrap();
+        let id = applied["changes"][0]["id"].as_str().unwrap();
+        assert!(!path.exists());
+        undo(&f.home, &f.root, id).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "#!/bin/sh\necho ok\n"
+        );
+        assert_ne!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o111,
+            0
+        );
     }
 
     #[test]
@@ -1466,6 +1597,7 @@ mod tests {
             "*** Begin Patch\n*** Delete File: missing.txt\n*** End Patch\n",
             "*** Begin Patch\n*** Update File: ../escape.txt\n@@\n-x\n+y\n*** End Patch\n",
             "*** Begin Patch\n*** Update File: test.txt\n@@\n same\n-same\n+changed\n@@\n same\n same\n+third\n*** End Patch\n",
+            "*** Begin Patch\n*** Update File: test.txt\n@@\nđa dòng\n*** End Patch\n",
         ] {
             assert!(
                 capture_patch(&f.root, &json!({ "patch": patch })).is_err(),

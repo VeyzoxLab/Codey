@@ -11,7 +11,7 @@
     "release": "node scripts/run.mjs community release",
     "installer": "npm run release && powershell.exe -NoProfile -File scripts/package.ps1 -Variant community",
     "installer:official": "npm run release:official && powershell.exe -NoProfile -File scripts/package.ps1 -Variant official",
-    "test": "npm run release && cargo test --release --locked && node --test tests/variants.mjs blood/test.mjs tests/e2e.mjs tests/changes.mjs tests/cloud.mjs",
+    "test": "npm run release && cargo test --release --locked && node --test tests/variants.mjs blood/test.mjs tests/e2e.mjs tests/changes.mjs tests/vault.mjs tests/cloud.mjs",
     "test:msix": "powershell.exe -NoProfile -File tests/msix.ps1 -Variant community",
     "test:ui": "node tests/ui.mjs && node tests/board.mjs && node tests/projects.mjs && node tests/harness.mjs && node tests/regression.mjs && node tests/logo.mjs && node tests/mascot.mjs && node tests/harness_v2.mjs",
     "graph": "graphify update . --no-cluster && graphify cluster-only . --no-label",

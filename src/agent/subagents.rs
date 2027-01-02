@@ -8,6 +8,37 @@ struct Stage<'a> {
     writable: bool,
 }
 
+struct TaskLinkGuard<'a> {
+    session: &'a Session,
+    task_id: String,
+    sub_id: String,
+    armed: bool,
+}
+impl TaskLinkGuard<'_> {
+    fn finish(&mut self, status: &str, summary: &str, ok: bool) {
+        if self.armed {
+            self.armed = false;
+            let _ =
+                self.session
+                    .finish_task_subagent(&self.task_id, &self.sub_id, status, summary, ok);
+        }
+    }
+}
+impl Drop for TaskLinkGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            let _ = self.session.finish_task_subagent(
+                &self.task_id,
+                &self.sub_id,
+                "error",
+                "Subagent stopped before completion.",
+                false,
+            );
+        }
+    }
+}
+
 impl Session {
     #[allow(clippy::too_many_arguments)]
     async fn run_subagent_inner(
@@ -27,9 +58,6 @@ impl Session {
         timeout_secs: u64,
     ) -> Res<Value> {
         let sub_stop = self.stop.child_token();
-        if !spec.task_id.is_empty() {
-            self.link_task_subagent(&spec.task_id, &sub_id, &spec.name)?;
-        }
         {
             let mut active = self.s.subagent_cancels.lock().unwrap();
             if active.contains_key(&sub_id) {
@@ -105,6 +133,26 @@ impl Session {
         };
         let run_root = worktree.as_ref().map_or(&self.root, |(dest, _)| dest);
 
+        let mut task_guard = None;
+        if !spec.task_id.is_empty() {
+            if let Err(error) = self.link_task_subagent(&spec.task_id, &sub_id, &spec.name) {
+                self.emit(json!({
+                    "event": "subagent_end", "id": sub_id, "ok": false, "status": "error",
+                    "ms": started.elapsed().as_millis(), "rounds": 0, "tools": 0, "summary": error
+                }));
+                if let Some((dest, _)) = &worktree {
+                    let _ = workspace::worktree_remove(&self.root, dest).await;
+                }
+                return Err(error);
+            }
+            task_guard = Some(TaskLinkGuard {
+                session: self,
+                task_id: spec.task_id.clone(),
+                sub_id: sub_id.clone(),
+                armed: true,
+            });
+        }
+
         let log_buf = Arc::new(Mutex::new(initial_transcript));
         let child = Arc::new(Session {
             thread: self.thread.clone(),
@@ -136,6 +184,7 @@ impl Session {
             tools: child_tools,
             uses: AtomicU16::new(0),
             created: Mutex::default(),
+            vault_cache: Mutex::new(None),
             subagents_used: AtomicU8::new(0),
         });
 
@@ -596,8 +645,8 @@ impl Session {
             "worktree": worktree_meta,
             "summary": clip(&final_text, 4000),
         }));
-        if !spec.task_id.is_empty() {
-            let _ = self.finish_task_subagent(&spec.task_id, &sub_id, status, &final_text, ok);
+        if let Some(guard) = task_guard.as_mut() {
+            guard.finish(status, &final_text, ok);
         }
 
         if can_resume {
@@ -708,12 +757,8 @@ impl Session {
             self.check_task(task_override)?;
             spec.task_id = task_override.to_owned();
         }
-        self.current_config_for(tool)?;
-        let enabled = tool_enabled(&self.config, tool);
-        if !reserve_subagent(&self.subagents_used, self.depth, enabled) {
-            return Err("Subagent limit reached for this turn or subagents are disabled.".into());
-        }
-        self.budget.record_subagent();
+        let live = self.current_config_for(tool)?;
+        let enabled = tool_enabled(&live, tool);
         let isolation = match field(args, "isolation") {
             "read_only" => "read_only",
             "staging" => "staging",
@@ -729,6 +774,10 @@ impl Session {
         if isolation == "worktree" && sub_mode != 2 {
             return Err("Worktree isolation requires a writable subagent in Agent mode.".into());
         }
+        if !reserve_subagent(&self.subagents_used, self.depth, enabled) {
+            return Err("Subagent limit reached for this turn or subagents are disabled.".into());
+        }
+        self.budget.record_subagent();
         let max_rounds = args["max_rounds"].as_u64().unwrap_or(16).clamp(1, 60) as u16;
         let max_tools = args["max_tools"].as_u64().unwrap_or(120).clamp(1, 300) as u16;
         let timeout_secs = args["timeout_secs"].as_u64().unwrap_or(240).clamp(15, 900);
@@ -737,27 +786,34 @@ impl Session {
         } else {
             clip(role_override.trim(), 80)
         };
-        self.run_subagent_inner(
-            id(),
-            spec,
-            role,
-            sub_mode,
-            isolation.into(),
-            prompt.clone(),
-            vec![json!({"role": "user", "content": prompt})],
-            Vec::new(),
-            String::new(),
-            0,
-            max_rounds,
-            max_tools,
-            timeout_secs,
-        )
-        .await
+        let result = self
+            .run_subagent_inner(
+                id(),
+                spec,
+                role,
+                sub_mode,
+                isolation.into(),
+                prompt.clone(),
+                vec![json!({"role": "user", "content": prompt})],
+                Vec::new(),
+                String::new(),
+                0,
+                max_rounds,
+                max_tools,
+                timeout_secs,
+            )
+            .await;
+        if result.is_err() {
+            refund_subagent(&self.subagents_used);
+        }
+        result
     }
 
     pub(super) async fn resume_subagent(&self, args: &Value, direct: bool) -> Res<Value> {
         let sub_id = field(args, "id").trim();
-        self.current_config_for("invoke_subagent")?;
+        if !direct {
+            self.current_config_for("invoke_subagent")?;
+        }
         let saved = self.s.db.get_in(&self.scope, "subagent_runs", sub_id)?;
         if direct
             && (saved["choice"]["account"] != self.account["id"]
@@ -810,11 +866,8 @@ impl Session {
         } else {
             2
         };
-        if !reserve_subagent(
-            &self.subagents_used,
-            self.depth,
-            tool_enabled(&self.config, "invoke_subagent"),
-        ) {
+        let enabled = direct || tool_enabled(&self.config, "invoke_subagent");
+        if !reserve_subagent(&self.subagents_used, self.depth, enabled) {
             return Err("Subagent disabled or session limit reached.".into());
         }
         self.budget.record_subagent();
@@ -825,22 +878,27 @@ impl Session {
         } else {
             field(&saved, "isolation")
         };
-        self.run_subagent_inner(
-            sub_id.to_owned(),
-            spec,
-            field(&saved, "role").to_owned(),
-            sub_mode,
-            isolation.into(),
-            field(&saved, "prompt").to_owned(),
-            history,
-            transcript,
-            prev_text,
-            saved["editsMade"].as_u64().unwrap_or(0),
-            extra_rounds,
-            extra_tools,
-            180,
-        )
-        .await
+        let result = self
+            .run_subagent_inner(
+                sub_id.to_owned(),
+                spec,
+                field(&saved, "role").to_owned(),
+                sub_mode,
+                isolation.into(),
+                field(&saved, "prompt").to_owned(),
+                history,
+                transcript,
+                prev_text,
+                saved["editsMade"].as_u64().unwrap_or(0),
+                extra_rounds,
+                extra_tools,
+                180,
+            )
+            .await;
+        if result.is_err() {
+            refund_subagent(&self.subagents_used);
+        }
+        result
     }
 
     pub(super) async fn route_models(
@@ -924,14 +982,14 @@ impl Session {
             if self.stop.is_cancelled() {
                 return Err("Cancelled".into());
             }
-            if !reserve_subagent(&self.subagents_used, self.depth, true) {
-                return Err("Subagent limit reached.".into());
-            }
             self.current_config_for(if self.orchestrator.is_empty() {
                 "invoke_subagent"
             } else {
                 "run_orchestrator"
             })?;
+            if !reserve_subagent(&self.subagents_used, self.depth, true) {
+                return Err("Subagent limit reached.".into());
+            }
             self.budget.record_subagent();
             let Stage {
                 role,
@@ -983,6 +1041,9 @@ impl Session {
                     900,
                 )
                 .await;
+            if out.is_err() {
+                refund_subagent(&self.subagents_used);
+            }
             update(if out.as_ref().is_ok_and(|v| v["status"] == "ok") {
                 "done"
             } else {

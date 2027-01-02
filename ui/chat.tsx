@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useLayoutEffect } from 'react'
+import { useState, useEffect, useRef, useLayoutEffect, useMemo } from 'react'
 import {
   Paperclip,
   Plus,
@@ -42,7 +42,17 @@ import { ModelButton } from './models'
 import { Today } from './tasks'
 import { Dialog, useApp } from './state'
 import type { Attachment } from './runs'
-import { type Row, type Mode, type EventData, modes, modeLabel, newTask, rpc, dirName } from './api'
+import {
+  type Row,
+  type Mode,
+  type EventData,
+  modes,
+  modeLabel,
+  newTask,
+  isLocalCommand,
+  rpc,
+  dirName,
+} from './api'
 import { tr, uiLocale } from './i18n'
 
 const Answer = lazy(() => import('./answer'))
@@ -103,6 +113,7 @@ const getCommands = (): [string, string][] => [
   ['/browse', tr('Open built-in browser', 'Mở trình duyệt nhẹ tích hợp')],
   ['/graph', tr('Open Graphify code graph', 'Mở đồ thị mã nguồn Graphify')],
   ['/memory', tr('Open memory & AGENTS.md', 'Mở bộ nhớ & AGENTS.md')],
+  ['/vault', tr('Open local vault', 'Mở két bí mật cục bộ')],
   ['/verify', tr('Run Verification Loop', 'Chạy Verification Loop')],
   ['/monitor', tr('Open Monitor & Usage', 'Mở trang Giám sát mức sử dụng')],
 ]
@@ -159,6 +170,13 @@ export function Composer({
     settings,
   } = useApp()
   const [menu, setMenu] = useState('')
+  const menuRef = useRef('')
+  menuRef.current = menu
+  const alive = useRef(true)
+  const latestText = useRef(text)
+  latestText.current = text
+  const latestSetText = useRef(setText)
+  latestSetText.current = setText
   const [turboConfirm, setTurboConfirm] = useState(false)
   const activePolicy = normalizeApprovalPolicy(data.settings.approvalPolicy)
   const [reading, setReading] = useState(false)
@@ -229,15 +247,18 @@ export function Composer({
     }
   }
   const activeThread = current ? data.threads.find((t) => t.id === current) : undefined
-  const contextPct =
-    activeThread && activeThread.messages.length
-      ? blood.context_health(
-          JSON.stringify(activeThread.messages).length,
-          20_000_000,
-          activeThread.messages.length,
-          40,
-        )
-      : 0
+  const contextPct = useMemo(
+    () =>
+      activeThread && activeThread.messages.length
+        ? blood.context_health(
+            JSON.stringify(activeThread.messages).length,
+            20_000_000,
+            activeThread.messages.length,
+            40,
+          )
+        : 0,
+    [activeThread?.messages, blood],
+  )
   function command(cmd: string) {
     setMenu('')
     if (cmd === '/today' || cmd === '/todo') {
@@ -305,6 +326,10 @@ export function Composer({
       setText('')
       panel('memory')
     }
+    if (cmd === '/vault') {
+      setText('')
+      panel('vault')
+    }
     if (cmd === '/verify') {
       setMode('agent')
       setText(
@@ -330,6 +355,7 @@ export function Composer({
         '/browse',
         '/graph',
         '/memory',
+        '/vault',
         '/monitor',
       ].includes(cmd)
     )
@@ -394,13 +420,17 @@ export function Composer({
         setMenu('')
     }
     function esc(e: KeyboardEvent) {
-      if (e.key === 'Escape') setMenu('')
+      if (e.key === 'Escape' && menuRef.current) {
+        e.preventDefault()
+        setMenu('')
+      }
     }
     window.addEventListener('pointerdown', close)
     window.addEventListener('keydown', esc)
     return () => {
       window.removeEventListener('pointerdown', close)
       window.removeEventListener('keydown', esc)
+      alive.current = false
       mic.current?.abort()
     }
   }, [])
@@ -468,10 +498,11 @@ export function Composer({
     }
     r.onend = () => {
       mic.current = null
+      if (!alive.current) return
       setListening(false)
       level.current = 0
       setTranscript('')
-      if (last) setText((text + ' ' + last).trim())
+      if (last) latestSetText.current((latestText.current + ' ' + last).trim())
       area.current?.focus()
     }
     try {
@@ -486,7 +517,7 @@ export function Composer({
       area.current?.focus()
       return
     }
-    if (!account && text.trim() !== '/today' && !text.trim().startsWith('/todo ')) {
+    if (!account && !isLocalCommand(text)) {
       setMenu('model')
       return
     }
@@ -1127,7 +1158,7 @@ function ThinkingBlock({
 }
 
 export function Thread({ thread, again }: { thread: Row; again: (idx: number) => void }) {
-  const { busy, popup, toast, save, data, fork, job, panel, compose } = useApp()
+  const { busy, popup, toast, save, data, fork, job, panel, insertDraft } = useApp()
   // Keep historical expressions still when opening a conversation.
   const [openedAt] = useState(Date.now)
   const [down, setDown] = useState(false)
@@ -1160,6 +1191,14 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
     if (follow.current) d.scrollTop = d.scrollHeight
   }, [thread])
   const all: EventData[] = thread.messages
+  const [pageSize, setPageSize] = useState(60)
+  const start = Math.max(0, all.length - pageSize)
+  const previousHeight = useRef(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el && previousHeight.current) el.scrollTop += el.scrollHeight - previousHeight.current
+    previousHeight.current = 0
+  }, [pageSize])
   const copy = useCallback(
     async (text: string) => {
       await navigator.clipboard.writeText(text)
@@ -1178,7 +1217,20 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
       }}
     >
       <div className="conversation">
-        {all.map((m, i) => {
+        {start > 0 && (
+          <button
+            className="secondary"
+            onClick={() => {
+              follow.current = false
+              previousHeight.current = ref.current?.scrollHeight || 0
+              setPageSize((n) => n + 60)
+            }}
+          >
+            {tr('Show earlier messages', 'Xem tin nhắn trước')}
+          </button>
+        )}
+        {all.slice(start).map((m, offset) => {
+          const i = start + offset
           const user = m.role === 'user'
           const plan = Array.from(
             (m.content as string).matchAll(/^\s*[-*]\s+\[ \]\s+(.+)/gm),
@@ -1368,7 +1420,7 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
                     type="button"
                     className="secondary"
                     onClick={() =>
-                      compose(
+                      insertDraft(
                         m.checkpoint.artifactId
                           ? tr(
                               `Resume from checkpoint artifact \`${m.checkpoint.artifactId}\` (call read_artifact to review state and continue).`,
@@ -1378,7 +1430,6 @@ export function Thread({ thread, again }: { thread: Row; again: (idx: number) =>
                               'Read the thread scratchpad and finish the remaining work.',
                               'Đọc scratchpad thread và tiếp tục hoàn thành phần việc còn lại.',
                             ),
-                        'agent',
                       )
                     }
                   >

@@ -1,4 +1,11 @@
-import { type ComponentType, type FormEvent, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentType,
+  type FormEvent,
+  type InputHTMLAttributes,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { Diff } from './panels'
 import { ThinkingSettings } from './thinking'
 import { Bot as Mascot } from './mascot'
@@ -51,10 +58,12 @@ const getFileTools = () => ({
   search_files: tr('Search in folder', 'Tìm trong thư mục'),
   git_status: tr('View Git status', 'Xem trạng thái Git'),
   git_diff: tr('View Git diff', 'Xem thay đổi Git'),
+  git_log: tr('View Git history', 'Xem lịch sử Git'),
   git_branch: tr('Create Git branch', 'Tạo nhánh Git'),
   git_commit: tr('Commit workspace changes', 'Commit thay đổi workspace'),
   edit_file: tr('Edit part of a file', 'Sửa một phần tệp'),
   write_file: tr('Write full file', 'Ghi toàn bộ tệp'),
+  apply_patch: tr('Apply multi-file patch', 'Áp dụng bản vá nhiều tệp'),
   verify_changes: tr('Run verification command', 'Chạy lệnh kiểm chứng'),
   run_command: tr('Run shell command', 'Chạy lệnh hệ thống'),
 })
@@ -391,6 +400,56 @@ function SettingsPanelTitle({
   )
 }
 
+function DraftInput({
+  value,
+  commit,
+  live = false,
+  normalize,
+  ...props
+}: {
+  value: string | number
+  commit: (raw: string) => void
+  live?: boolean
+  normalize?: (raw: string) => string
+} & Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>) {
+  const server = String(value)
+  const [draft, setDraft] = useState(server)
+  const previous = useRef(server)
+  useEffect(() => {
+    if (previous.current !== server) {
+      previous.current = server
+      setDraft(server)
+    }
+  }, [server])
+  const flush = (raw: string) => {
+    const next = normalize ? normalize(raw) : raw
+    setDraft(next)
+    if (next !== server) commit(next)
+  }
+  return (
+    <input
+      {...props}
+      value={draft}
+      onChange={(e) => {
+        const next = e.target.value
+        setDraft(next)
+        if (live) {
+          const normalized = normalize ? normalize(next) : next
+          if (normalized !== server) commit(normalized)
+        }
+      }}
+      onBlur={(e) => {
+        flush(draft)
+        props.onBlur?.(e)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') flush(draft)
+        props.onKeyDown?.(e)
+      }}
+    />
+  )
+}
+
 const sectionIds = [
   'account',
   'general',
@@ -412,12 +471,15 @@ export function Settings({ initial }: { initial?: string }) {
   const cfg = data.settings
   const [text, setText] = useState(cfg.instructions || '')
   const [name, setName] = useState(cfg.name || '')
-  const [lspServersText, setLspServersText] = useState(() =>
-    JSON.stringify(Array.isArray(cfg.lspServers) ? cfg.lspServers : [], null, 2),
-  )
+  const lspServersJson = JSON.stringify(Array.isArray(cfg.lspServers) ? cfg.lspServers : [], null, 2)
+  const [lspServersText, setLspServersText] = useState(() => lspServersJson)
+  const previousLsp = useRef(lspServersJson)
   useEffect(() => {
-    setLspServersText(JSON.stringify(Array.isArray(cfg.lspServers) ? cfg.lspServers : [], null, 2))
-  }, [cfg.lspServers])
+    if (previousLsp.current !== lspServersJson) {
+      previousLsp.current = lspServersJson
+      setLspServersText(lspServersJson)
+    }
+  }, [lspServersJson])
   const savedFields = useRef({ instructions: cfg.instructions || '', name: cfg.name || '' })
   useEffect(() => {
     const before = savedFields.current
@@ -575,7 +637,7 @@ export function Settings({ initial }: { initial?: string }) {
 
   const activeThreads = data.threads.filter((t) => !t.archived)
   const archivedThreads = data.threads.filter((t) => t.archived)
-  const openTasks = data.tasks.filter((t) => !t.done)
+  const openTasks = data.tasks.filter((t) => !t.done && !t.archived)
   const rounds = Number(cfg.agentRounds ?? 120)
   const maxTools = Number(cfg.agentTools ?? 400)
   const rememberDrafts = cfg.rememberDrafts !== false
@@ -584,13 +646,15 @@ export function Settings({ initial }: { initial?: string }) {
   const notifyOnApproval = cfg.notifyOnApproval !== false
 
   async function exportBackup() {
+    const threads: Row[] = []
+    for (const t of data.threads) threads.push(t.unloaded ? await rpc('thread_get', { id: t.id }) : t)
     const payload = {
       version: '0.4.2.1',
       exportedAt: new Date().toISOString(),
       projects: data.projects.map(({ id, name }) => ({ id, name })),
       projectTasks: data.projectTasks,
       tasks: data.tasks,
-      threads: data.threads,
+      threads,
       settings: {
         name: cfg.name || '',
         instructions: cfg.instructions || '',
@@ -608,7 +672,7 @@ export function Settings({ initial }: { initial?: string }) {
         notifyOnComplete,
         soundOnApproval,
         notifyOnApproval,
-        approvalPolicy: cfg.approvalPolicy || 'auto_review',
+        approvalPolicy: cfg.approvalPolicy || 'ask',
         contextWindow: cfg.contextWindow ?? 0,
         contextCompactPercent: cfg.contextCompactPercent ?? 80,
         verifyTimeoutSecs: cfg.verifyTimeoutSecs ?? 180,
@@ -1230,11 +1294,11 @@ export function Settings({ initial }: { initial?: string }) {
                 <div className="stack grow">
                   <strong>{tr('Default verify command', 'Lệnh kiểm chứng mặc định')}</strong>
                 </div>
-                <input
+                <DraftInput
                   aria-label={tr('Verify command', 'Lệnh kiểm chứng')}
                   placeholder={tr('Auto-detect', 'Tự phát hiện')}
                   value={cfg.verifyCommand || ''}
-                  onChange={(e) => void apply({ verifyCommand: e.target.value })}
+                  commit={(raw) => void apply({ verifyCommand: raw })}
                 />
               </div>
               <div className="setting-row">
@@ -1243,7 +1307,7 @@ export function Settings({ initial }: { initial?: string }) {
                     {tr('Context window (tokens, 0 = auto)', 'Ngữ cảnh tối đa (token, 0 = tự động)')}
                   </strong>
                 </div>
-                <input
+                <DraftInput
                   type="number"
                   min={0}
                   step={1000}
@@ -1254,14 +1318,15 @@ export function Settings({ initial }: { initial?: string }) {
                     'Các lượt cũ được tự nén gần 80% ngân sách này',
                   )}
                   value={cfg.contextWindow ?? 0}
-                  onChange={(e) => void apply({ contextWindow: Number(e.target.value) || 0 })}
+                  normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                  commit={(raw) => void apply({ contextWindow: Number(raw) })}
                 />
               </div>
               <div className="setting-row">
                 <div className="stack grow">
                   <strong>{tr('Auto-compact threshold (%)', 'Ngưỡng tự nén ngữ cảnh (%)')}</strong>
                 </div>
-                <input
+                <DraftInput
                   type="number"
                   min={50}
                   max={95}
@@ -1269,11 +1334,8 @@ export function Settings({ initial }: { initial?: string }) {
                   style={{ width: 70 }}
                   aria-label={tr('Auto-compact threshold', 'Ngưỡng tự nén')}
                   value={cfg.contextCompactPercent ?? 80}
-                  onChange={(e) =>
-                    void apply({
-                      contextCompactPercent: Math.max(50, Math.min(95, Number(e.target.value) || 80)),
-                    })
-                  }
+                  normalize={(raw) => String(Math.max(50, Math.min(95, Number(raw) || 80)))}
+                  commit={(raw) => void apply({ contextCompactPercent: Number(raw) })}
                 />
               </div>
               <div className="setting-row">
@@ -1282,7 +1344,7 @@ export function Settings({ initial }: { initial?: string }) {
                     {tr('Verify command timeout (s)', 'Thời gian chờ lệnh kiểm chứng (giây)')}
                   </strong>
                 </div>
-                <input
+                <DraftInput
                   type="number"
                   min={15}
                   max={600}
@@ -1290,11 +1352,8 @@ export function Settings({ initial }: { initial?: string }) {
                   style={{ width: 78 }}
                   aria-label={tr('Verify timeout seconds', 'Thời gian chờ kiểm chứng')}
                   value={cfg.verifyTimeoutSecs ?? 180}
-                  onChange={(e) =>
-                    void apply({
-                      verifyTimeoutSecs: Math.max(15, Math.min(600, Number(e.target.value) || 180)),
-                    })
-                  }
+                  normalize={(raw) => String(Math.max(15, Math.min(600, Number(raw) || 180)))}
+                  commit={(raw) => void apply({ verifyTimeoutSecs: Number(raw) })}
                 />
               </div>
               <div className="setting-row">
@@ -1303,7 +1362,7 @@ export function Settings({ initial }: { initial?: string }) {
                     {tr('Auto-fix attempts after verify fails', 'Số lần tự sửa sau khi kiểm chứng lỗi')}
                   </strong>
                 </div>
-                <input
+                <DraftInput
                   type="number"
                   min={0}
                   max={5}
@@ -1311,11 +1370,8 @@ export function Settings({ initial }: { initial?: string }) {
                   style={{ width: 70 }}
                   aria-label={tr('Auto-fix attempts', 'Số lần tự sửa')}
                   value={cfg.verifyAutoFixAttempts ?? 2}
-                  onChange={(e) =>
-                    void apply({
-                      verifyAutoFixAttempts: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
-                    })
-                  }
+                  normalize={(raw) => String(Math.max(0, Math.min(5, Number(raw) || 0)))}
+                  commit={(raw) => void apply({ verifyAutoFixAttempts: Number(raw) })}
                 />
               </div>
               <div className="setting-row">
@@ -1328,7 +1384,7 @@ export function Settings({ initial }: { initial?: string }) {
                   </strong>
                 </div>
                 <div className="actions">
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     step={5000}
@@ -1336,9 +1392,10 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('Chat token budget', 'Ngân sách token theo chat')}
                     title={tr('Total tokens per chat', 'Tổng token cho một chat')}
                     value={cfg.chatTokenBudget ?? 0}
-                    onChange={(e) => void apply({ chatTokenBudget: Number(e.target.value) || 0 })}
+                    normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                    commit={(raw) => void apply({ chatTokenBudget: Number(raw) })}
                   />
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     step={0.25}
@@ -1346,7 +1403,8 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('Chat USD budget', 'Ngân sách USD theo chat')}
                     title={tr('Total USD per chat', 'Tổng USD cho một chat')}
                     value={cfg.chatCostBudgetUsd ?? 0}
-                    onChange={(e) => void apply({ chatCostBudgetUsd: Number(e.target.value) || 0 })}
+                    normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                    commit={(raw) => void apply({ chatCostBudgetUsd: Number(raw) })}
                   />
                 </div>
               </div>
@@ -1360,7 +1418,7 @@ export function Settings({ initial }: { initial?: string }) {
                   </strong>
                 </div>
                 <div className="actions">
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     step={5000}
@@ -1368,9 +1426,10 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('Project token budget', 'Ngân sách token theo dự án')}
                     title={tr('Total tokens per project', 'Tổng token cho một dự án')}
                     value={cfg.projectTokenBudget ?? 0}
-                    onChange={(e) => void apply({ projectTokenBudget: Number(e.target.value) || 0 })}
+                    normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                    commit={(raw) => void apply({ projectTokenBudget: Number(raw) })}
                   />
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     step={0.25}
@@ -1378,7 +1437,8 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('Project USD budget', 'Ngân sách USD theo dự án')}
                     title={tr('Total USD per project', 'Tổng USD cho một dự án')}
                     value={cfg.projectCostBudgetUsd ?? 0}
-                    onChange={(e) => void apply({ projectCostBudgetUsd: Number(e.target.value) || 0 })}
+                    normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                    commit={(raw) => void apply({ projectCostBudgetUsd: Number(raw) })}
                   />
                 </div>
               </div>
@@ -1402,18 +1462,15 @@ export function Settings({ initial }: { initial?: string }) {
                     <option value="always">{tr('Always defer', 'Luôn ẩn')}</option>
                     <option value="never">{tr('Never defer', 'Không ẩn')}</option>
                   </select>
-                  <input
+                  <DraftInput
                     type="number"
                     min={1}
                     max={512}
                     style={{ width: 70 }}
                     aria-label={tr('MCP deferred tool limit', 'Giới hạn công cụ MCP')}
                     value={cfg.mcpToolLimit ?? 32}
-                    onChange={(e) =>
-                      void apply({
-                        mcpToolLimit: Math.max(1, Math.min(512, Number(e.target.value) || 32)),
-                      })
-                    }
+                    normalize={(raw) => String(Math.max(1, Math.min(512, Number(raw) || 32)))}
+                    commit={(raw) => void apply({ mcpToolLimit: Number(raw) })}
                   />
                 </div>
               </div>
@@ -1442,11 +1499,11 @@ export function Settings({ initial }: { initial?: string }) {
                       </option>
                     ))}
                   </select>
-                  <input
+                  <DraftInput
                     aria-label={tr('Fallback model', 'Mô hình dự phòng')}
                     placeholder={tr('Account default', 'Mặc định của tài khoản')}
                     value={cfg.fallbackModel || ''}
-                    onChange={(e) => void apply({ fallbackModel: e.target.value })}
+                    commit={(raw) => void apply({ fallbackModel: raw })}
                   />
                 </div>
               </div>
@@ -1494,7 +1551,7 @@ export function Settings({ initial }: { initial?: string }) {
                   </strong>
                 </div>
                 <div className="actions">
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     step={5000}
@@ -1502,9 +1559,10 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('Token budget', 'Ngân sách token')}
                     title={tr('Max tokens per run', 'Token tối đa / lượt')}
                     value={cfg.sessionTokenBudget ?? 0}
-                    onChange={(e) => void apply({ sessionTokenBudget: Number(e.target.value) })}
+                    normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                    commit={(raw) => void apply({ sessionTokenBudget: Number(raw) })}
                   />
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     step={0.25}
@@ -1512,9 +1570,10 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('USD budget', 'Ngân sách USD')}
                     title={tr('Max USD per run', 'USD tối đa / lượt')}
                     value={cfg.sessionCostBudgetUsd ?? 0}
-                    onChange={(e) => void apply({ sessionCostBudgetUsd: Number(e.target.value) })}
+                    normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                    commit={(raw) => void apply({ sessionCostBudgetUsd: Number(raw) })}
                   />
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     step={60}
@@ -1522,9 +1581,10 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('Time budget (seconds)', 'Ngân sách thời gian (giây)')}
                     title={tr('Max seconds per run', 'Giây tối đa / lượt')}
                     value={cfg.sessionTimeBudgetSecs ?? 0}
-                    onChange={(e) => void apply({ sessionTimeBudgetSecs: Number(e.target.value) })}
+                    normalize={(raw) => String(Math.max(0, Number(raw) || 0))}
+                    commit={(raw) => void apply({ sessionTimeBudgetSecs: Number(raw) })}
                   />
-                  <input
+                  <DraftInput
                     type="number"
                     min={0}
                     max={600}
@@ -1532,7 +1592,8 @@ export function Settings({ initial }: { initial?: string }) {
                     aria-label={tr('RPM limit', 'Giới hạn RPM')}
                     title={tr('Calls per minute', 'Lượt gọi / phút')}
                     value={cfg.rateLimitRpm || 0}
-                    onChange={(e) => void apply({ rateLimitRpm: Number(e.target.value) || 0 })}
+                    normalize={(raw) => String(Math.max(0, Math.min(600, Number(raw) || 0)))}
+                    commit={(raw) => void apply({ rateLimitRpm: Number(raw) })}
                   />
                 </div>
               </div>
@@ -1542,11 +1603,11 @@ export function Settings({ initial }: { initial?: string }) {
                     {tr('Search endpoint (optional SearXNG)', 'Endpoint tìm kiếm (SearXNG tùy chọn)')}
                   </strong>
                 </div>
-                <input
+                <DraftInput
                   aria-label={tr('Search endpoint', 'Endpoint tìm kiếm')}
                   placeholder="https://searx.example/search"
                   value={cfg.searchEndpoint || ''}
-                  onChange={(e) => void apply({ searchEndpoint: e.target.value })}
+                  commit={(raw) => void apply({ searchEndpoint: raw })}
                 />
               </div>
               <div className="setting-row">
@@ -1569,13 +1630,15 @@ export function Settings({ initial }: { initial?: string }) {
                   </strong>
                 </div>
                 <div className="range-control">
-                  <input
+                  <DraftInput
                     type="range"
                     aria-label={tr('Max model rounds', 'Số vòng mô hình tối đa')}
                     min={1}
                     max={200}
                     value={rounds}
-                    onChange={(e) => void apply({ agentRounds: Number(e.target.value) })}
+                    live
+                    normalize={(raw) => String(Number(raw))}
+                    commit={(raw) => void apply({ agentRounds: Number(raw) })}
                   />
                   <code>{rounds}</code>
                 </div>
@@ -1587,14 +1650,16 @@ export function Settings({ initial }: { initial?: string }) {
                   </strong>
                 </div>
                 <div className="range-control">
-                  <input
+                  <DraftInput
                     type="range"
                     aria-label={tr('Max tool calls', 'Số lần gọi công cụ tối đa')}
                     min={32}
                     max={1000}
                     step={8}
                     value={maxTools}
-                    onChange={(e) => void apply({ agentTools: Number(e.target.value) })}
+                    live
+                    normalize={(raw) => String(Number(raw))}
+                    commit={(raw) => void apply({ agentTools: Number(raw) })}
                   />
                   <code>{maxTools}</code>
                 </div>
@@ -1698,7 +1763,7 @@ export function Settings({ initial }: { initial?: string }) {
                     {tr('LSP diagnostic timeout (ms)', 'Thời gian chờ chẩn đoán LSP (ms)')}
                   </strong>
                 </div>
-                <input
+                <DraftInput
                   type="number"
                   min={500}
                   max={15000}
@@ -1706,11 +1771,8 @@ export function Settings({ initial }: { initial?: string }) {
                   style={{ width: 92 }}
                   aria-label={tr('LSP diagnostic timeout', 'Thời gian chờ chẩn đoán LSP')}
                   value={cfg.lspTimeoutMs ?? 4000}
-                  onChange={(e) =>
-                    void apply({
-                      lspTimeoutMs: Math.max(500, Math.min(15000, Number(e.target.value) || 4000)),
-                    })
-                  }
+                  normalize={(raw) => String(Math.max(500, Math.min(15000, Number(raw) || 4000)))}
+                  commit={(raw) => void apply({ lspTimeoutMs: Number(raw) })}
                 />
               </div>
               <details className="settings-advanced">
@@ -2125,12 +2187,37 @@ export function Approval({
     ['run_command', 'verify_changes', 'start_background_job'].includes(ev.name) &&
     (ev.args?.network === true || !!ev.args?.sdk_path)
   const isBudgetExt = ev.name === 'extend_budget'
+  const patchPaths =
+    ev.name === 'apply_patch'
+      ? String(ev.args?.patch || '')
+          .split('\n')
+          .map((line) => line.trim())
+          .flatMap((line) =>
+            ['*** Add File:', '*** Update File:', '*** Delete File:', '*** Move to:']
+              .filter((prefix) => line.startsWith(prefix))
+              .map((prefix) => line.slice(prefix.length).trim().replace(/\\/g, '/')),
+          )
+      : []
+  const patchRule = (() => {
+    if (!patchPaths.length) return ''
+    if (patchPaths.length === 1) return patchPaths[0]
+    const shared = patchPaths[0].split('/').slice(0, -1)
+    for (const path of patchPaths.slice(1)) {
+      const parts = path.split('/').slice(0, -1)
+      let index = 0
+      while (index < shared.length && index < parts.length && shared[index] === parts[index]) index++
+      shared.length = index
+    }
+    return shared.concat('**').join('/')
+  })()
   const rulePattern =
     !isBudgetExt && ['run_command', 'verify_changes'].includes(ev.name)
       ? String(ev.args?.command || '').trim()
       : ['write_file', 'edit_file'].includes(ev.name)
         ? String(ev.args?.path || '').replace(/\\/g, '/')
-        : ''
+        : ev.name === 'apply_patch'
+          ? patchRule
+          : ''
   const canAlways = !!rulePattern && !extra && !isBudgetExt
   const title = isBudgetExt
     ? tr('Grant extra budget?', 'Cấp thêm ngân sách?')

@@ -34,6 +34,10 @@ Choose **Orchestrator** or `/orchestrator` to select a planning and review model
 
 On Windows, PowerShell commands, verification, background commands and local MCP servers use AppContainer and a Job Object with networking off by default. An agent can request one-command outbound Internet access or read and execute permission for a specific external SDK folder. Shell commands have write access to the selected workspace. Local MCP servers receive no project folder grant. Browser, HTTP and provider tools have separate access. On macOS/Linux workspace shells use Seatbelt or bubblewrap when available (API keys go to Keychain/libsecret); otherwise they fall back to your user permissions. Shell edits to tracked Git files are recorded in undo history.
 
+## Local vault
+
+Open the **Vault** tab in the right panel or type `/vault` to store secrets per conversation or per project. Values are encrypted locally (DPAPI, Keychain or libsecret), write-only in the UI and never returned to the model, logs or backups. Agents only see variable names (`vault_list`) and can request environment injection for a command with `vault_inject` or the `vault` field on command/verify/background tools; every injection asks for approval and output is redacted with `[vault:NAME]`.
+
 ## Browser and skills
 
 Open **Web** from the globe button or choose `/browse`. Each conversation gets a temporary browser session. With Edge or Chrome installed, you can click, type, drag, scroll and switch between desktop, phone and fit-to-panel views. Without a working browser executable, supported pages open as text. Use **Take control** to block further agent browser calls after the current action finishes. **Hand back** allows new calls. Closing the panel keeps the session alive. The power button ends it. Codey retains up to four sessions, evicting inactive sessions when needed.

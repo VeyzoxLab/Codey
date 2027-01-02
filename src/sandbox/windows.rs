@@ -298,7 +298,7 @@ pub fn spawn(
     root: Option<&Path>,
     interactive: bool,
 ) -> io::Result<Child> {
-    spawn_with_access(exe, args, root, interactive, &super::Access::default())
+    spawn_with_access(exe, args, root, interactive, &super::Access::default(), &[])
 }
 
 pub(super) fn spawn_with_access(
@@ -307,6 +307,7 @@ pub(super) fn spawn_with_access(
     root: Option<&Path>,
     interactive: bool,
     access: &super::Access,
+    extra_env: &[(String, String)],
 ) -> io::Result<Child> {
     let path = executable(exe)?;
     let application = wide(&path)?;
@@ -339,6 +340,7 @@ pub(super) fn spawn_with_access(
         "ProgramData",
         "ProgramFiles",
         "ProgramFiles(x86)",
+        "PSModulePath",
         "SystemDrive",
         "SystemRoot",
         "TEMP",
@@ -349,6 +351,10 @@ pub(super) fn spawn_with_access(
         // Node's realpath walk needs stat() access to every ancestor, including
         // the drive root. Keep module paths lexical instead of granting those ACLs.
         match name {
+            "PSModulePath" => env.extend(wide(format!(
+                "PSModulePath={}",
+                system.join(r"WindowsPowerShell\v1.0\Modules").display()
+            ))?),
             "CODEY_SDK" => {
                 if let Some(dir) = &access.sdk {
                     env.extend(wide(format!(
@@ -374,6 +380,9 @@ pub(super) fn spawn_with_access(
                 }
             }
         }
+    }
+    for (name, value) in extra_env {
+        env.extend(wide(format!("{name}={value}"))?);
     }
     env.push(0);
     let sid = Sid::new().map_err(|e| io::Error::other(format!("AppContainer SID: {e}")))?;
@@ -498,6 +507,7 @@ async fn internet_capability_only_on_selected_child() {
             None,
             false,
             &super::Access { network, sdk: None },
+            &[],
         )
         .unwrap();
         unsafe {

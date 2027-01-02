@@ -130,6 +130,17 @@ mod keychain {
                 ],
                 None,
             )),
+            ("macos", "delete") => Ok((
+                "/usr/bin/security".into(),
+                vec![
+                    "delete-generic-password".into(),
+                    "-a".into(),
+                    id.into(),
+                    "-s".into(),
+                    "Codey".into(),
+                ],
+                None,
+            )),
             ("linux", "store") => {
                 let secret = secret.ok_or("Missing secret value.")?;
                 if secret.len() > 64 * 1024 || secret.contains(&0) {
@@ -149,6 +160,11 @@ mod keychain {
             ("linux", "load") => Ok((
                 "secret-tool".into(),
                 vec!["lookup".into(), "codey".into(), id.into()],
+                None,
+            )),
+            ("linux", "delete") => Ok((
+                "secret-tool".into(),
+                vec!["clear".into(), "codey".into(), id.into()],
                 None,
             )),
             _ => Err(
@@ -203,6 +219,26 @@ mod keychain {
         let plan = plan(current_os(), "load", id, None)?;
         run(plan)
     }
+
+    pub(super) fn remove(id: &str) -> Res<()> {
+        let plan = plan(current_os(), "delete", id, None)?;
+        run(plan)?;
+        Ok(())
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn release(secret: Option<&[u8]>) {
+    #[cfg(not(windows))]
+    if let Some(bytes) = secret
+        && let Ok(text) = std::str::from_utf8(bytes)
+        && let Some(id) = text.strip_prefix("kc:")
+        && uuid::Uuid::parse_str(id).is_ok()
+    {
+        let _ = keychain::remove(id);
+    }
+    #[cfg(windows)]
+    let _ = secret;
 }
 
 /// A profile is held only for one SQLite transaction. Its login identifier
@@ -246,6 +282,31 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
         CREATE TABLE IF NOT EXISTS items(kind TEXT, id TEXT, data TEXT NOT NULL, secret BLOB, seq INTEGER, PRIMARY KEY(kind,id));
         CREATE TABLE IF NOT EXISTS init(k TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS thread_headers(
+            id TEXT PRIMARY KEY, summary TEXT NOT NULL, seq INTEGER, position INTEGER
+        );
+        CREATE TRIGGER IF NOT EXISTS thread_header_insert AFTER INSERT ON items
+        WHEN NEW.kind='threads' BEGIN
+            INSERT INTO thread_headers VALUES(
+                NEW.id,json_remove(NEW.data,'$.messages'),NEW.seq,NEW.rowid)
+                ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,
+                    seq=excluded.seq, position=excluded.position;
+        END;
+        CREATE TRIGGER IF NOT EXISTS thread_header_update AFTER UPDATE OF data ON items
+        WHEN NEW.kind='threads' BEGIN
+            INSERT INTO thread_headers VALUES(
+                NEW.id,json_remove(NEW.data,'$.messages'),NEW.seq,NEW.rowid)
+                ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,
+                    seq=excluded.seq, position=excluded.position;
+        END;
+        CREATE TRIGGER IF NOT EXISTS thread_header_delete AFTER DELETE ON items
+        WHEN OLD.kind='threads' BEGIN
+            DELETE FROM thread_headers WHERE id=OLD.id;
+        END;
+        INSERT OR IGNORE INTO thread_headers
+            SELECT id,json_remove(data,'$.messages'),seq,rowid FROM items
+            WHERE kind='threads' AND NOT EXISTS (SELECT 1 FROM init WHERE k='thread_headers_v1');
+        INSERT OR IGNORE INTO init(k) VALUES('thread_headers_v1');
         CREATE TABLE IF NOT EXISTS usage_log(
             id TEXT PRIMARY KEY,
             ts INTEGER NOT NULL,
@@ -364,6 +425,15 @@ impl Store {
     /// Replace only the protected secret while keeping metadata and `updated` intact.
     pub fn update_key(&self, kind: &str, key: &str, secret: &str) -> Res<()> {
         self.with_scope(None, |p| {
+            let previous: Option<Vec<u8>> =
+                p.db.query_row(
+                    "SELECT secret FROM items WHERE kind=? AND id=?",
+                    params![p.bucket(kind), key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?
+                .flatten();
             let bytes = protect(secret.as_bytes(), true)?;
             let changed =
                 p.db.execute(
@@ -374,6 +444,7 @@ impl Store {
             if changed == 0 {
                 return Err("Connection not found.".into());
             }
+            release(previous.as_deref());
             Ok(())
         })
     }
@@ -475,6 +546,51 @@ impl Store {
             .map_err(err)?;
         Ok(count.max(0) as u64)
     }
+    pub fn thread_index(&self) -> Res<Vec<Value>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db
+            .prepare("SELECT summary FROM thread_headers ORDER BY seq DESC,position DESC")
+            .map_err(err)?;
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .map_err(err)?
+            .map(|row| {
+                let mut item: Value = serde_json::from_str(&row.map_err(err)?).map_err(err)?;
+                item["unloaded"] = json!(true);
+                item["messages"] = json!([]);
+                Ok(item)
+            })
+            .collect()
+    }
+
+    pub fn search_threads(&self, query: &str) -> Res<Vec<String>> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let db = self.db.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT items.id, json_extract(m.value,'$.content') FROM items,
+             json_each(items.data,'$.messages') m WHERE items.kind='threads'
+             AND m.type='object' ORDER BY items.id",
+            )
+            .map_err(err)?;
+        let mut rows = stmt.query([]).map_err(err)?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            if ids.last() != Some(&id)
+                && row
+                    .get::<_, Option<String>>(1)
+                    .map_err(err)?
+                    .is_some_and(|s| s.to_lowercase().contains(&needle))
+            {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn usage_for_thread(&self, thread: &str) -> Res<(u64, f64)> {
         if thread.is_empty() {
             return Ok((0, 0.0));
@@ -668,8 +784,7 @@ impl Store {
                  FROM usage_log
                  WHERE ts >= ?1
                  GROUP BY day
-                 ORDER BY day ASC
-                 LIMIT 60",
+                 ORDER BY day ASC",
             )
             .map_err(err)?;
         let daily: Vec<Value> = dstmt
@@ -878,6 +993,9 @@ impl Profile<'_> {
                 }
             }
             "threads" => {
+                if item["unloaded"] == true {
+                    return Err("Load the conversation before saving it.".into());
+                }
                 if self.find("projects", field(&item, "id"))?.is_some() {
                     return Err("Thread ID already used.".into());
                 }
@@ -905,6 +1023,26 @@ impl Profile<'_> {
                 }
             }
             "tasks" if !project.is_empty() => return Err("Use the project task list.".into()),
+            "vault" => {
+                if !crate::vault::valid_name(field(&item, "name")) {
+                    return Err("Invalid vault variable name.".into());
+                }
+                let scope = field(&item, "scope");
+                if match scope {
+                    "thread" => field(&item, "threadId").is_empty(),
+                    "project" => field(&item, "projectId").is_empty(),
+                    _ => true,
+                } {
+                    return Err("Vault entries need a thread or project owner.".into());
+                }
+                if let Some(secret) = item
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    crate::vault::validate_value(secret)?;
+                }
+            }
             _ => {}
         }
         self.write(kind, item, updated)
@@ -927,12 +1065,24 @@ impl Profile<'_> {
         {
             return Err("Task title is empty or too long".into());
         }
-        let secret = item
-            .as_object_mut()
-            .unwrap()
-            .remove("key")
-            .and_then(|s| s.as_str().map(|s| s.trim().to_owned()))
-            .filter(|s| !s.is_empty());
+        let credential = matches!(kind, "accounts" | "apps" | "cloud" | "vault");
+        let secret = if credential {
+            item.as_object_mut()
+                .unwrap()
+                .remove("key")
+                .and_then(|s| {
+                    s.as_str().map(|s| {
+                        if kind == "vault" {
+                            s.to_owned()
+                        } else {
+                            s.trim().to_owned()
+                        }
+                    })
+                })
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         let tx = self.db;
         // Disabling persistence pauses future saves. It must never erase
         // previously queued messages or drafts as a settings side effect.
@@ -952,15 +1102,15 @@ impl Profile<'_> {
                 return Ok(json!(false));
             }
         }
-        let old: Option<(String, bool)> = tx
+        let old: Option<(String, Option<Vec<u8>>)> = tx
             .query_row(
-                "SELECT data,secret IS NOT NULL FROM items WHERE kind=? AND id=?",
+                "SELECT data,secret FROM items WHERE kind=? AND id=?",
                 params![self.bucket(kind), key],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(err)?;
-        if let Some((s, true)) = &old {
+        if let Some((s, Some(_))) = &old {
             let old: Value = serde_json::from_str(s).map_err(err)?;
             if secret.is_none()
                 && ["base", "provider", "url", "type"]
@@ -975,7 +1125,7 @@ impl Profile<'_> {
             .map(|k| protect(k.as_bytes(), true))
             .transpose()?;
         if matches!(kind, "accounts" | "apps" | "cloud") {
-            item["hasKey"] = json!(bytes.is_some() || old.as_ref().is_some_and(|x| x.1));
+            item["hasKey"] = json!(bytes.is_some() || old.as_ref().is_some_and(|x| x.1.is_some()));
         }
         let now = forced_updated.unwrap_or_else(|| {
             let utc = chrono::Utc::now().timestamp_millis();
@@ -991,8 +1141,12 @@ impl Profile<'_> {
             }
         });
         item["updated"] = json!(now);
+        let replaced = bytes.is_some();
         tx.execute("INSERT INTO items(kind,id,data,secret,seq) VALUES(?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data,secret=COALESCE(excluded.secret,items.secret),seq=excluded.seq",
             params![self.bucket(kind),key,item.to_string(),bytes,now]).map_err(err)?;
+        if replaced {
+            release(old.as_ref().and_then(|x| x.1.as_deref()));
+        }
         if kind == "tasks" {
             tx.execute(
                 "DELETE FROM items WHERE kind=? AND id=?",
@@ -1002,6 +1156,33 @@ impl Profile<'_> {
         }
         Ok(item)
     }
+    fn purge_vault(&self, field_name: &str, owner: &str) -> Res<()> {
+        let path = format!("$.{field_name}");
+        let mut stmt = self
+            .db
+            .prepare(&format!(
+                "SELECT secret FROM items WHERE kind='vault' AND json_extract(data,'{path}')=?1"
+            ))
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![owner], |row| row.get::<_, Option<Vec<u8>>>(0))
+            .map_err(err)?;
+        let mut secrets = Vec::new();
+        for secret in rows.flatten() {
+            secrets.push(secret);
+        }
+        drop(stmt);
+        self.db
+            .execute(
+                &format!("DELETE FROM items WHERE kind='vault' AND json_extract(data,'{path}')=?1"),
+                params![owner],
+            )
+            .map_err(err)?;
+        for secret in secrets {
+            release(secret.as_deref());
+        }
+        Ok(())
+    }
     pub fn delete(&self, kind: &str, key: &str, tombstone: bool) -> Res<Value> {
         if kind == "projects" {
             self.get(kind, key)?;
@@ -1010,6 +1191,10 @@ impl Profile<'_> {
             self.db.execute("DELETE FROM items WHERE kind='projectTasks' AND json_extract(data,'$.projectId')=?1", [key]).map_err(err)?;
             self.db.execute("DELETE FROM items WHERE kind='schedules' AND json_extract(data,'$.projectId')=?1", [key]).map_err(err)?;
             self.delete("drafts", key, false)?;
+            self.purge_vault("projectId", key)?;
+        }
+        if kind == "threads" {
+            self.purge_vault("threadId", key)?;
         }
         let previous = if tombstone {
             self.find(kind, key)?
@@ -1018,6 +1203,16 @@ impl Profile<'_> {
         } else {
             0
         };
+        let previous_secret: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT secret FROM items WHERE kind=? AND id=?",
+                params![self.bucket(kind), key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?
+            .flatten();
         let changed = self
             .db
             .execute(
@@ -1025,6 +1220,9 @@ impl Profile<'_> {
                 params![self.bucket(kind), key],
             )
             .map_err(err)?;
+        if changed > 0 {
+            release(previous_secret.as_deref());
+        }
         if tombstone && changed > 0 {
             let now = chrono::Utc::now()
                 .timestamp_millis()
@@ -1051,6 +1249,12 @@ mod tests {
         assert_eq!(db.list("tasks").unwrap().len(), 1);
         db.delete("tasks", field(&item, "id")).unwrap();
         assert!(db.list("tasks").unwrap().is_empty());
+        let memory = db
+            .save("memories", json!({"key":"test_cmd","content":"cargo test"}))
+            .unwrap();
+        assert_eq!(field(&memory, "key"), "test_cmd");
+        let stored = db.list("memories").unwrap();
+        assert_eq!(field(&stored[0], "key"), "test_cmd");
     }
     #[test]
     fn matching_user_ids_do_not_share_profiles_across_projects() {
@@ -1112,6 +1316,12 @@ mod tests {
         let (program, args, _) = keychain::plan("macos", "store", "id1", Some(b"secret")).unwrap();
         assert_eq!(program, "/usr/bin/security");
         assert_eq!(args.last().map(String::as_str), Some("secret"));
+        let (program, args, _) = keychain::plan("macos", "delete", "id1", None).unwrap();
+        assert_eq!(program, "/usr/bin/security");
+        assert_eq!(args[0], "delete-generic-password");
+        let (program, args, _) = keychain::plan("linux", "delete", "id1", None).unwrap();
+        assert_eq!(program, "secret-tool");
+        assert_eq!(args, vec!["clear", "codey", "id1"]);
         assert!(keychain::plan("other", "store", "id1", Some(b"x")).is_err());
         assert!(keychain::plan("linux", "store", "bad id", Some(b"x")).is_err());
         assert!(keychain::plan("linux", "store", "id1", Some(b"a\0b")).is_err());
@@ -1133,5 +1343,80 @@ mod tests {
         );
         item["base"] = json!("https://two.example");
         assert!(db.save("accounts", item).is_err());
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn summary_preserves_history_and_unicode_search() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let row = store.save("threads",json!({"id":"fb3ec419-1750-4aaf-9fb1-c76dc18056fc","title":"Chat","messages":[{"content":"ĐIỆN","logs":["private"]}]})).unwrap();
+        let summary = store.thread_index().unwrap().pop().unwrap();
+        assert_eq!(summary["messages"], json!([]));
+        assert!(!summary.to_string().contains("private"));
+        assert!(store.save("threads", summary).is_err());
+        assert_eq!(
+            store.search_threads("điện").unwrap(),
+            vec!["fb3ec419-1750-4aaf-9fb1-c76dc18056fc"]
+        );
+        assert!(store.search_threads("private").unwrap().is_empty());
+        assert_eq!(
+            store
+                .get("threads", "fb3ec419-1750-4aaf-9fb1-c76dc18056fc")
+                .unwrap(),
+            row
+        );
+    }
+
+    #[test]
+    fn header_index_backfills_and_tracks_updates_and_deletion() {
+        let path = std::env::temp_dir().join(format!("codey-{}.sqlite", id()));
+        let key = id();
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE items(kind TEXT, id TEXT, data TEXT NOT NULL, secret BLOB, seq INTEGER, PRIMARY KEY(kind,id));").unwrap();
+            db.execute(
+                "INSERT INTO items(kind,id,data,seq) VALUES('threads',?1,?2,1)",
+                params![
+                    key,
+                    json!({"id":key,"title":"old","messages":[{"content":"retain"}]}).to_string()
+                ],
+            )
+            .unwrap();
+        }
+        {
+            let db = Store::open(&path).unwrap();
+            assert_eq!(db.thread_index().unwrap()[0]["title"], "old");
+            let mut item = db.get("threads", &key).unwrap();
+            item["title"] = json!("new");
+            db.save("threads", item).unwrap();
+            assert_eq!(db.thread_index().unwrap()[0]["title"], "new");
+            db.delete("threads", &key).unwrap();
+            assert!(db.thread_index().unwrap().is_empty());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn daily_usage_includes_more_than_sixty_days() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        for day in 1_i64..=90 {
+            store
+                .log_usage(&json!({"ts":day*86_400_000,"input_tokens":day}))
+                .unwrap();
+        }
+        let stats = store.query_usage(0).unwrap();
+        assert_eq!(stats["daily"].as_array().unwrap().len(), 90);
+        assert_eq!(stats["daily"][89]["tokens"], 90);
+        assert_eq!(
+            store.query_usage(90 * 86_400_000).unwrap()["daily"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

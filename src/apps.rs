@@ -73,6 +73,17 @@ fn linear_identifier(args: &Value) -> Res<String> {
     Ok(identifier.to_owned())
 }
 
+async fn read_json_limited(mut res: reqwest::Response, limit: usize) -> Res<Value> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| "Invalid app response")? {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err("App response exceeded the size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Invalid app response".into())
+}
+
 async fn send_json(req: RequestBuilder, context: &str) -> Res<Value> {
     let res = req
         .timeout(std::time::Duration::from_secs(25))
@@ -82,7 +93,7 @@ async fn send_json(req: RequestBuilder, context: &str) -> Res<Value> {
     if !res.status().is_success() {
         return Err(format!("HTTP {} · {}", res.status(), context));
     }
-    res.json().await.map_err(|_| "Invalid app response".into())
+    read_json_limited(res, 4 * 1024 * 1024).await
 }
 
 fn github_request(
@@ -191,7 +202,7 @@ async fn linear_graphql_at(
             res.status()
         ));
     }
-    let body: Value = res.json().await.map_err(|_| "Invalid app response")?;
+    let body: Value = read_json_limited(res, 4 * 1024 * 1024).await?;
     if body["errors"]
         .as_array()
         .is_some_and(|errors| !errors.is_empty())
@@ -421,7 +432,7 @@ pub async fn issues(client: &Client, app: &Value, key: &str) -> Res<Value> {
             res.status()
         ));
     }
-    let body: Value = res.json().await.map_err(|_| "Invalid app response")?;
+    let body: Value = read_json_limited(res, 4 * 1024 * 1024).await?;
     let rows = if github {
         &body
     } else {

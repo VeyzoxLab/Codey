@@ -1,7 +1,7 @@
 import { tr } from './i18n'
 export type Row = { id: string; [key: string]: any }
 export type Data = {
-  drafts?: any[]
+  drafts?: import('./runs').Draft[]
   projects: Row[]
   projectTasks: Row[]
   tasks: Row[]
@@ -34,10 +34,208 @@ async function request(params: EventData, signal?: AbortSignal) {
     )
   return res
 }
-export async function rpc(op: string, params: EventData = {}) {
-  return (await request({ op, ...params })).json()
+export type UsageRange = 'day' | 'week' | 'month' | 'all'
+type Counts = { calls: number; inputTokens: number; outputTokens: number; estCostUsd: number }
+export type UsageStats = {
+  totals: Counts & {
+    estimatedCalls: number
+    okCalls: number
+    cachedTokens: number
+    reasoningTokens: number
+    totalTokens: number
+    latencyMs: number
+    tokensSaved: number
+    toolCalls: number
+    toolOk: number
+    toolBytesIn: number
+    toolBytesOut: number
+    toolDurationMs: number
+  }
+  byModel: Array<
+    Counts & {
+      provider: string
+      model: string
+      cachedTokens: number
+      reasoningTokens: number
+      latencyMs: number
+    }
+  >
+  byTool: Array<{ tool: string; calls: number; ok: number; durationMs: number; bytesOut: number }>
+  byThread: Array<Counts & { threadId: string; lastTs: number }>
+  daily: Array<{ day: string; tokens: number; estCostUsd: number; tokensSaved: number; calls: number }>
+  rpmRecent: number
+  recentTools: Array<{
+    id: string
+    ts: number
+    threadId: string
+    subagentId: string
+    tool: string
+    argsPreview: string
+    durationMs: number
+    ok: boolean
+    bytesIn: number
+    bytesOut: number
+    approval: string
+    artifactId: string
+    error: string
+  }>
 }
-async function ndjson(params: EventData, signal: AbortSignal, receive: (ev: EventData) => void) {
+export type Conversation = Row & {
+  title: string
+  messages: Array<{ role: string; content: string; pending?: boolean; error?: string }>
+  unloaded?: boolean
+}
+type ItemKind = Kind | 'drafts'
+type RpcContract = {
+  load: [params: { summary?: boolean } | undefined, result: Data]
+  thread_get: [params: { id: string }, result: Conversation]
+  thread_search: [params: { query: string }, result: string[]]
+  usage_stats: [params: { range: UsageRange }, result: UsageStats]
+  save: [params: { kind: ItemKind; item: Row; scope?: string }, result: Row]
+  delete: [params: { kind: ItemKind; id: string; scope?: string }, result: unknown]
+  approve: [params: { id: string; allow: boolean }, result: unknown]
+
+  refresh_app: [ById, Row]
+  allow_rule: [{ tool: string; match: string }, Row]
+  input_response: [ById & ({ value: EventData } | { cancel: true }), unknown]
+  browser_action: [{ thread: string; action: string; scope: string } & EventData, EventData]
+  cancel_subagent: [ById, unknown]
+  subagent_list: [{ thread: string }, Row[]]
+  subagent_transcript: [ById, Row]
+  subagent_rollback: [
+    ById & Workspace,
+    { rolledBack: string[]; errors: { id: string; error: string }[] },
+  ]
+  changes: [Workspace, Change[]]
+  change: [Workspace & ById, ChangeDetail]
+  undo: [Workspace & ById, ChangeDetail]
+  cloud_import: [
+    CloudRequest & { tasks?: boolean; settings?: boolean },
+    { cloud: Row; imported: number },
+  ]
+  cloud_logout: [CloudRequest, boolean]
+  cloud_prefs: [CloudRequest & { syncTasks?: boolean; syncSettings?: boolean }, Row]
+  cloud_login: [Login, Row]
+  cloud_signup: [
+    Login & { displayName: string },
+    { needsConfirmation: true; email: string } | { needsConfirmation: false; session: Row },
+  ]
+  cloud_recover: [{ email: string }, unknown]
+  cloud_sync: [CloudRequest, { cloud: Row; settings: Row; tasks: Row[]; pulled: number; pushed: number }]
+  codex_info: [undefined, { available: boolean; version: string; source: string; error?: string }]
+  connect: [{ item: EventData }, Row]
+  issues: [ById, Row[]]
+  folder: [undefined, string | null]
+  graph_overview: [Workspace & { export: boolean }, EventData]
+  graph_rebuild: [Workspace & { export: boolean }, EventData]
+  graph_query: [Workspace & { query: string; mode: string }, EventData]
+  job_read: [ById & { tail_lines: number }, Row]
+  job_stop: [ById, unknown]
+  jobs_list: [undefined, Row[]]
+  login_status: [ById, boolean]
+  logout: [ById, unknown]
+  memory_delete: [ById, unknown]
+  memory_list: [Workspace, Row[]]
+  memory_save: [
+    Workspace & { item: { key: string; content: string; scope: string; category: string } },
+    Row,
+  ]
+  models: [{ item: Row; detailed: true }, (import('./effort').ModelInfo & { effortsKnown: boolean })[]]
+  open_link: [{ url: string }, unknown]
+  rules_read: [Workspace, { global: string; workspace: string }]
+  rules_save: [Workspace & { scope: string; name: string; content: string }, unknown]
+  schedule_delete: [ById, unknown]
+  schedule_run_now: [ById, Row]
+  schedule_save: [
+    {
+      root: string
+      item:
+        ById | { name: string; kind: string; target: string; interval_minutes: number; enabled: boolean }
+    },
+    Row,
+  ]
+  schedules_list: [undefined, Row[]]
+  scratchpad_read: [Workspace & { scope: string }, { content: string }]
+  scratchpad_write: [Workspace & { scope: string; mode: string; content: string }, unknown]
+  skills: [Workspace, EventData[]]
+  usage_clear: [undefined, unknown]
+  vault_list: [{ thread: string; projectId: string }, { entries: Row[] }]
+  vault_save: [
+    {
+      thread: string
+      projectId: string
+      item: { name: string; scope: string; value: string; note: string }
+    },
+    Row,
+  ]
+  vault_delete: [{ thread: string; projectId: string; id: string }, boolean]
+  workspace: [Workspace & { tool: string; args: EventData }, EventData]
+}
+type CloudRequest = { scope: string; revision: string }
+type ById = { id: string }
+type Workspace = { root: string; thread: string }
+type Login = { email: string; password: string }
+type Change = Row & {
+  path: string
+  thread: string
+  created: boolean
+  updated: number
+  undone: boolean
+  undoneAt: number | null
+  added: number
+  removed: number
+  deleted: boolean
+  subagent: string
+}
+type ChangeDetail = Change & {
+  before: string
+  after: string
+  canUndo: boolean
+  reason: string | null
+  diff: EventData[]
+  truncated: boolean
+}
+export function rpc<K extends keyof RpcContract>(
+  op: K,
+  ...args: undefined extends RpcContract[K][0]
+    ? [params?: RpcContract[K][0]]
+    : [params: RpcContract[K][0]]
+): Promise<RpcContract[K][1]>
+export async function rpc(op: string, params: EventData = {}) {
+  return (await request({ ...params, op })).json()
+}
+export type StreamEvent = EventData &
+  (
+    | { event: 'error' | 'text' | 'thinking'; text: string }
+    | { event: 'task' | 'account' | 'cloud' | 'change' | 'checkpoint' | 'citation'; item: Row }
+    | { event: 'task_deleted' | 'approval_end' | 'input_request' | 'input_end'; id: string }
+    | { event: 'approval'; id: string; name: string; args: EventData }
+    | { event: 'auth'; stage: 'browser' | 'device'; url?: string; code?: string }
+    | { event: 'network_retry'; attempt: number }
+    | { event: 'round'; round: number }
+    | { event: 'start' | 'subagent_start'; name: string }
+    | { event: 'subagent_step'; stage: string }
+    | {
+        event:
+          | 'usage'
+          | 'end'
+          | 'result'
+          | 'tool'
+          | 'subagent_created'
+          | 'subagent_end'
+          | 'subagent_log'
+          | 'verify'
+          | 'budget_extended'
+          | 'budget_warning'
+          | 'context_compacted'
+          | 'diagnostics'
+          | 'invalid_tool_call'
+          | 'orchestrator_start'
+          | 'orchestrator_stage'
+          | 'orchestrator_end'
+      }
+  )
+async function ndjson(params: EventData, signal: AbortSignal, receive: (ev: StreamEvent) => void) {
   const res = await request(params, signal)
   const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader()
   let rest = '',
@@ -49,7 +247,9 @@ async function ndjson(params: EventData, signal: AbortSignal, receive: (ev: Even
     rest = lines.pop() || ''
     for (const line of lines) {
       if (!line.trim()) continue
-      const ev = JSON.parse(line)
+      const ev: StreamEvent = JSON.parse(line)
+      if (!ev || typeof ev.event !== 'string')
+        throw new Error(tr('Invalid stream event', 'Sự kiện không hợp lệ'))
       if (ev.event === 'error') throw new Error(ev.text)
       if (ev.event === 'end') ended = true
       receive(ev)
@@ -57,15 +257,23 @@ async function ndjson(params: EventData, signal: AbortSignal, receive: (ev: Even
   }
   if (!ended) throw new Error(tr('Response stream interrupted', 'Luồng phản hồi bị ngắt'))
 }
-export async function stream(params: EventData, signal: AbortSignal, receive: (ev: EventData) => void) {
-  return ndjson({ op: 'run', ...params }, signal, receive)
+export async function stream(
+  params: EventData,
+  signal: AbortSignal,
+  receive: (ev: StreamEvent) => void,
+) {
+  return ndjson({ ...params, op: 'run' }, signal, receive)
 }
 export async function authorize(
   params: EventData,
   signal: AbortSignal,
-  receive: (ev: EventData) => void,
+  receive: (ev: StreamEvent) => void,
 ) {
-  return ndjson({ op: 'authorize', ...params }, signal, receive)
+  return ndjson({ ...params, op: 'authorize' }, signal, receive)
+}
+export const isLocalCommand = (input: string) => {
+  const value = input.trim()
+  return value === '/today' || value === '/todo' || value.startsWith('/todo ')
 }
 export const localDay = (n = 0) => {
   const d = new Date()

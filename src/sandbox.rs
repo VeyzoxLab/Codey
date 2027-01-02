@@ -23,7 +23,7 @@ pub fn spawn(
     root: Option<&Path>,
     interactive: bool,
 ) -> io::Result<Child> {
-    posix_spawn(exe, args, root, interactive, interactive).spawn()
+    posix_spawn(exe, args, root, interactive, interactive, &[]).spawn()
 }
 
 /// Pure wrapper planner for non-Windows sandboxes so the argument building and
@@ -115,6 +115,7 @@ fn posix_spawn(
     root: Option<&Path>,
     interactive: bool,
     network: bool,
+    extra_env: &[(String, String)],
 ) -> tokio::process::Command {
     use std::process::Stdio;
     let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -159,6 +160,9 @@ fn posix_spawn(
     }
     if let Some(root) = root {
         cmd.current_dir(root);
+    }
+    for (name, value) in extra_env {
+        cmd.env(name, value);
     }
     cmd.kill_on_drop(true)
         .stdin(if interactive {
@@ -257,7 +261,12 @@ impl Access {
     }
 }
 
-pub async fn shell(root: &Path, script: &str, access: Access) -> io::Result<Child> {
+pub async fn shell_with_env(
+    root: &Path,
+    script: &str,
+    access: Access,
+    env: Vec<(String, String)>,
+) -> io::Result<Child> {
     let root = root.to_owned();
     let script = script.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -279,6 +288,7 @@ if ($PWD.Drive.Name -ne 'Codey') {{ exit 91 }}
                 Some(&root),
                 false,
                 &access,
+                &env,
             )
         }
         #[cfg(not(windows))]
@@ -289,10 +299,12 @@ if ($PWD.Drive.Name -ne 'Codey') {{ exit 91 }}
                 Some(&root),
                 false,
                 access.network,
+                &env,
             )
             .spawn()
         }
-    }).await?
+    })
+    .await?
 }
 
 #[cfg(test)]

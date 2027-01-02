@@ -1361,6 +1361,7 @@ try {
   )
   assert.deepEqual(overflow, [])
   await page.locator('aside [title="Paused worker"]').click()
+  await page.locator('aside .recent.selected [title="Paused worker"]').waitFor()
   if (!(await page.locator('.panel-tabs').isVisible()))
     await page.locator('header [title="Open workspace panel"]').click()
   await page.locator('.panel-tabs button').filter({ hasText: 'Subagents' }).click()

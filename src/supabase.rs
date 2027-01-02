@@ -203,7 +203,14 @@ fn auth_error(status: u16, body: &Value, context: &str) -> String {
 
 async fn read_json(res: reqwest::Response) -> Res<(u16, Value)> {
     let status = res.status().as_u16();
-    let bytes = res.bytes().await.map_err(|_| NETWORK_ERROR)?;
+    let mut res = res;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| NETWORK_ERROR)? {
+        if bytes.len().saturating_add(chunk.len()) > 4 * 1024 * 1024 {
+            return Err("Supabase response exceeded the 4 MiB limit.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     if bytes.is_empty() {
         return Ok((status, Value::Null));
     }
@@ -1091,6 +1098,7 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use axum::{Json, routing::post};
+    #[cfg(windows)]
     use std::path::Path;
 
     #[test]

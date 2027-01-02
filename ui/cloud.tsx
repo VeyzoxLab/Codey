@@ -467,23 +467,25 @@ export function CloudSettingsCard() {
     if (busy) return
     setBusy(op)
     try {
-      const res = await rpc(op, { ...request, ...patch })
-      const updated = op === 'cloud_logout' ? null : op === 'cloud_import' ? res.cloud : res
-      await setCloud(updated)
       if (op === 'cloud_logout') {
+        await rpc(op, request)
+        await setCloud(null)
         toast(tr('Switched back to local data', 'Đã chuyển về dữ liệu trên máy'))
-      } else {
-        if (op === 'cloud_import') {
-          setConfirming(false)
-          setCopy({ tasks: false, settings: false })
-          toast(
-            copy.tasks
-              ? tr(`Copied ${res.imported} tasks`, 'Đã sao chép ' + res.imported + ' việc')
-              : tr('Preferences copied', 'Đã sao chép tùy chọn'),
-          )
-        }
-        if (updated.syncTasks || updated.syncSettings) void syncCloud(true)
+        return
       }
+      const imported = op === 'cloud_import' ? await rpc(op, { ...request, ...patch }) : null
+      const updated = imported?.cloud ?? (await rpc('cloud_prefs', { ...request, ...patch }))
+      await setCloud(updated)
+      if (imported) {
+        setConfirming(false)
+        setCopy({ tasks: false, settings: false })
+        toast(
+          copy.tasks
+            ? tr(`Copied ${imported.imported} tasks`, 'Đã sao chép ' + imported.imported + ' việc')
+            : tr('Preferences copied', 'Đã sao chép tùy chọn'),
+        )
+      }
+      if (updated.syncTasks || updated.syncSettings) void syncCloud(true)
     } catch (e) {
       toast(message(e))
     } finally {

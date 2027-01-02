@@ -119,7 +119,15 @@ async fn google_token(client: &Client, fields: &[(&str, &str)]) -> Res<Value> {
     if !response.status().is_success() {
         return Err(BAD_GRANT.into());
     }
-    response.json().await.map_err(|_| BAD_GRANT.into())
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| BAD_GRANT.to_owned())? {
+        if bytes.len().saturating_add(chunk.len()) > 1024 * 1024 {
+            return Err("Google token response is too large.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| BAD_GRANT.into())
 }
 async fn google_login(client: &Client, req: &Value, cancel: CancellationToken) -> Res<String> {
     let (cid, secret, project) = google_client(req)?;

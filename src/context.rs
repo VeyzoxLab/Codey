@@ -308,6 +308,7 @@ pub fn maybe_compact(
     if segments.len() < 2 {
         return None;
     }
+    let original = history.clone();
     // Pick the smallest suffix of complete turns that fits the tail budget.
     let mut tail_start = segments.len() - 1;
     let mut tail_tokens = segment_tokens(history, segments[tail_start]);
@@ -364,7 +365,8 @@ pub fn maybe_compact(
         return None;
     }
     let after_tokens = base_tokens.saturating_add(estimate_history_tokens(history));
-    if after_tokens >= before_tokens && removed.is_empty() {
+    if after_tokens >= before_tokens {
+        *history = original;
         return None;
     }
     Some(Compaction {

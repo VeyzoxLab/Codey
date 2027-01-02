@@ -62,10 +62,11 @@ $eventData=[Console]::In.ReadToEnd() | ConvertFrom-Json
             let mut stdin = child.stdin.take().ok_or("Missing hook input")?;
             let mut stdout = child.stdout.take().ok_or("Missing hook output")?;
             let mut stderr = child.stderr.take();
-            let send = async move {
-                stdin.write_all(event.to_string().as_bytes()).await?;
-                stdin.flush().await
-            };
+            let payload = event.to_string();
+            let _writer = tokio::spawn(async move {
+                let _ = stdin.write_all(payload.as_bytes()).await;
+                let _ = stdin.flush().await;
+            });
             let drain = async move { tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await };
             let errors = async move {
                 if let Some(ref mut stream) = stderr {
@@ -73,7 +74,7 @@ $eventData=[Console]::In.ReadToEnd() | ConvertFrom-Json
                 }
                 Ok(())
             };
-            let (status, _, _, _) = tokio::try_join!(child.wait(), send, drain, errors)
+            let (status, _, _) = tokio::try_join!(child.wait(), drain, errors)
                 .map_err(|e| format!("PreToolUse failed: {e}"))?;
             if status.success() {
                 Ok(())

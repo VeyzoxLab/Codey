@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import {
   Activity,
   Clock,
@@ -15,7 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { useApp, Switch } from './state'
-import { message, rpc, type EventData, type Row } from './api'
+import { message, rpc, type UsageRange, type UsageStats, type Row } from './api'
 import { tr, uiLocale } from './i18n'
 
 function fmtNum(n: number) {
@@ -36,11 +36,85 @@ function fmtBytes(b: number) {
   return b + ' B'
 }
 
+type Rates = Record<'input' | 'cached' | 'output', number>
+type Pricing = Record<string, Record<string, Rates>>
+function ModelPricing() {
+  const { data, settings, toast } = useApp()
+  const pricing: Pricing = data.settings.modelPricing ?? {}
+  const [busy, setBusy] = useState(false)
+  async function update(provider: string, model: string, rates?: Rates) {
+    const models = { ...(Object.hasOwn(pricing, provider) ? pricing[provider] : {}), [model]: rates }
+    const next = { ...pricing, [provider]: models }
+    if (!rates) delete models[model]
+    if (!Object.keys(models).length) delete next[provider]
+    setBusy(true)
+    try {
+      await settings({ modelPricing: next })
+      toast(tr('Pricing updated', 'Đã cập nhật đơn giá'))
+    } catch (e) {
+      toast(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <details className="settings-card">
+      <summary>{tr('Custom model pricing', 'Đơn giá model tùy chỉnh')}</summary>
+      <p>
+        {tr(
+          'USD per million tokens for future calls. Use exact provider and model IDs.',
+          'USD trên một triệu token cho các lượt gọi sau. Nhập chính xác ID provider và model.',
+        )}
+      </p>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          const f = new FormData(e.currentTarget)
+          const provider = String(f.get('provider')).trim(),
+            model = String(f.get('model')).trim()
+          if (!provider || !model) return
+          void update(provider, model, {
+            input: Number(f.get('input')),
+            cached: Number(f.get('cached')),
+            output: Number(f.get('output')),
+          })
+        }}
+      >
+        <div className="flex" style={{ flexWrap: 'wrap' }}>
+          {['provider', 'model'].map((k) => (
+            <label key={k}>
+              {k} <input name={k} required maxLength={256} />
+            </label>
+          ))}
+          {['input', 'cached', 'output'].map((k) => (
+            <label key={k}>
+              {k} <input name={k} type="number" min="0" max="1000000" step="any" required />
+            </label>
+          ))}
+          <button className="secondary" disabled={busy}>
+            {tr('Save rate', 'Lưu đơn giá')}
+          </button>
+        </div>
+      </form>
+      {Object.entries(pricing).flatMap(([provider, models]) =>
+        Object.entries(models).map(([model, rates]) => (
+          <p key={JSON.stringify([provider, model])}>
+            {provider} / {model} · input {rates.input} · cached {rates.cached} · output {rates.output}{' '}
+            <button className="secondary" disabled={busy} onClick={() => void update(provider, model)}>
+              {tr('Remove', 'Xóa')}
+            </button>
+          </p>
+        )),
+      )}
+    </details>
+  )
+}
+
 export function Monitor() {
   const { root, toast } = useApp()
   const [tab, setTab] = useState<'usage' | 'audit' | 'jobs'>('usage')
-  const [range, setRange] = useState<'day' | 'week' | 'month' | 'all'>('week')
-  const [stats, setStats] = useState<EventData>()
+  const [range, setRange] = useState<UsageRange>('week')
+  const [stats, setStats] = useState<UsageStats>()
   const [jobs, setJobs] = useState<Row[]>([])
   const [schedules, setSchedules] = useState<Row[]>([])
   const [auditQuery, setAuditQuery] = useState('')
@@ -51,15 +125,17 @@ export function Monitor() {
   const [schedInterval, setSchedInterval] = useState(60)
   const [loading, setLoading] = useState(false)
 
+  const generation = useRef(0)
   const loadUsage = useCallback(async () => {
+    const request = ++generation.current
     setLoading(true)
     try {
       const res = await rpc('usage_stats', { range })
-      setStats(res)
+      if (generation.current === request) setStats(res)
     } catch (e) {
       toast(message(e))
     } finally {
-      setLoading(false)
+      if (generation.current === request) setLoading(false)
     }
   }, [range, toast])
 
@@ -84,12 +160,12 @@ export function Monitor() {
     return () => clearInterval(timer)
   }, [tab, loadJobs])
 
-  const totals = stats?.totals || {}
-  const byModel: EventData[] = stats?.byModel || []
-  const byTool: EventData[] = stats?.byTool || []
-  const byThread: EventData[] = stats?.byThread || []
-  const daily: EventData[] = stats?.daily || []
-  const recentTools: EventData[] = (stats?.recentTools || []).filter((r: EventData) => {
+  const totals: Partial<UsageStats['totals']> = stats?.totals || {}
+  const byModel = stats?.byModel || []
+  const byTool = stats?.byTool || []
+  const byThread = stats?.byThread || []
+  const daily = stats?.daily || []
+  const recentTools = (stats?.recentTools || []).filter((r) => {
     const q = auditQuery.trim().toLowerCase()
     if (!q) return true
     return (
@@ -152,7 +228,12 @@ export function Monitor() {
           </button>
           {tab === 'usage' && (
             <>
-              <button type="button" className="secondary" onClick={exportJson}>
+              <button
+                type="button"
+                className="secondary"
+                disabled={loading || !stats}
+                onClick={exportJson}
+              >
                 <Download size={14} />
                 {tr('Export JSON', 'Xuất JSON')}
               </button>
@@ -197,7 +278,16 @@ export function Monitor() {
                 ['all', tr('All', 'Tất cả')],
               ] as const
             ).map(([k, lbl]) => (
-              <button key={k} className={range === k ? 'on' : ''} onClick={() => setRange(k)}>
+              <button
+                key={k}
+                className={range === k ? 'on' : ''}
+                onClick={() => {
+                  if (k !== range) {
+                    setStats(undefined)
+                    setRange(k)
+                  }
+                }}
+              >
                 {lbl}
               </button>
             ))}
@@ -207,6 +297,7 @@ export function Monitor() {
 
       {tab === 'usage' && (
         <>
+          <ModelPricing />
           <div className="kpi-grid">
             <div className="kpi-card">
               <small>{tr('Total tokens used', 'Tổng token đã dùng')}</small>
@@ -222,8 +313,7 @@ export function Monitor() {
               <span>
                 Cache {fmtNum(totals.cachedTokens || 0)} · {tr('Reasoning', 'Suy luận')}{' '}
                 {fmtNum(totals.reasoningTokens || 0)}
-                {totals.estimatedCalls > 0 &&
-                  ` · ${tr('Estimated', 'Ước tính')} ${totals.estimatedCalls}`}
+                {!!totals.estimatedCalls && ` · ${tr('Estimated', 'Ước tính')} ${totals.estimatedCalls}`}
               </span>
             </div>
             <div className="kpi-card">
