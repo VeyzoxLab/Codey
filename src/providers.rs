@@ -615,6 +615,7 @@ fn bad_call(detail: &str) -> String {
 
 fn parse_args(value: &Value) -> Result<Value> {
     let parsed = match value {
+        Value::Null => Value::Object(Default::default()),
         Value::String(s) if s.trim().is_empty() => Value::Object(Default::default()),
         Value::String(s) => serde_json::from_str(s)
             .map_err(|e| bad_call(&format!("arguments is not valid JSON: {e}")))?,
@@ -1353,6 +1354,22 @@ mod tests {
             history["tools"][0]["function"]["parameters"]["type"],
             "object"
         );
+    }
+
+    #[test]
+    fn chat_accepts_empty_or_missing_tool_arguments() {
+        for part in [
+            json!({"index":0,"id":"a","function":{"name":"todo","arguments":""}}),
+            json!({"index":0,"id":"a","function":{"name":"todo"}}),
+        ] {
+            let reply = parse(
+                Api::Chat,
+                &[json!({"choices":[{"delta":{"tool_calls":[part]},"finish_reason":"tool_calls"}]})],
+            )
+            .unwrap();
+            assert_eq!(reply.calls.len(), 1);
+            assert_eq!(reply.calls[0].arguments, json!({}));
+        }
     }
 
     #[test]

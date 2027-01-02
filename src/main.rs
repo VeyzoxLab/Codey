@@ -24,6 +24,7 @@ mod server;
 mod skills;
 mod supabase;
 mod usage;
+mod vault;
 mod web;
 mod workspace;
 #[allow(dead_code)]

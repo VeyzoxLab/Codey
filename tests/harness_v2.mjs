@@ -1,9 +1,9 @@
 // End-to-end verification of Codey v0.5 AI Coding Harness features.
 // Exercises the compiled release binary against local mock OpenAI + web servers.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -25,10 +25,7 @@ await writeFile(
   join(root, 'AGENTS.md'),
   '# Workspace Rules\nAlways prefer Graphify before broad grep.\n',
 )
-await writeFile(
-  join(root, 'src/AGENTS.md'),
-  '# Source Rules\nUse apply_patch for multi-file edits.\n',
-)
+await writeFile(join(root, 'src/AGENTS.md'), '# Source Rules\nUse apply_patch for multi-file edits.\n')
 await writeFile(join(root, '.gitignore'), 'ignored-note.txt\n*.ignored\n')
 await writeFile(join(root, 'ignored-note.txt'), 'codey gitignore sentinel')
 await writeFile(
@@ -129,7 +126,20 @@ const mock = createServer(async (req, res) => {
       { id: 'policy-' + step, type: 'function', function: { name, arguments: JSON.stringify(args) } },
     ],
   })
-  if (last.content === 'pause-for-panel') {
+  if (last.content === 'test-worktree') {
+    message = policyCall('create_subagent', { name: 'Patch worker', can_write: true })
+  } else if (
+    last.name === 'create_subagent' &&
+    body.messages.some((m) => m.content === 'test-worktree')
+  ) {
+    message = policyCall('invoke_subagent', {
+      agent: JSON.parse(last.content).id,
+      prompt: 'isolated-edit',
+      isolation: 'worktree',
+    })
+  } else if (last.content === 'isolated-edit') {
+    message = policyCall('write_file', { path: 'result.txt', content: 'worker output' }, 'isolated')
+  } else if (last.content === 'pause-for-panel') {
     message = policyCall('create_subagent', { name: 'Panel worker', can_write: true })
   } else if (
     last.name === 'create_subagent' &&
@@ -549,6 +559,45 @@ try {
       model: 'mock-harness',
     },
   })
+  // Simulate an unavailable artifact store without changing OS permissions.
+  const workRoot = join(home, 'worktree-source')
+  await mkdir(workRoot)
+  const git = (...args) => execFileSync('git', args, { cwd: workRoot, windowsHide: true })
+  git('init', '-q')
+  git(
+    '-c',
+    'user.name=Codey Test',
+    '-c',
+    'user.email=test@example.invalid',
+    'commit',
+    '--allow-empty',
+    '-qm',
+    'base',
+  )
+  await rpc('save', {
+    kind: 'settings',
+    item: { id: 'main', root: workRoot, active: acc.id, approvalPolicy: 'auto_review', disabled: [] },
+  })
+  const store = join(home, 'data', 'artifacts')
+  await writeFile(store, 'fixture', { flag: 'wx' })
+  try {
+    const events = await runStream({
+      account: acc.id,
+      root: workRoot,
+      thread: '00000000-0000-0000-0000-000000000097',
+      messages: [{ role: 'user', content: 'test-worktree' }],
+    })
+    const end = events.find((e) => e.event === 'subagent_end')
+    assert.equal(end?.ok, false)
+    assert.equal(end.status, 'error')
+    assert.ok(end.worktree.error)
+    assert.equal(end.worktree.path, join(home, 'data', 'worktrees', end.id))
+    assert.equal(await readFile(join(end.worktree.path, 'result.txt'), 'utf8'), 'worker output')
+    assert.ok(end.summary.includes(end.worktree.path))
+    await assert.rejects(readFile(join(workRoot, 'result.txt')), { code: 'ENOENT' })
+  } finally {
+    await unlink(store)
+  }
   await rpc('save', {
     kind: 'settings',
     item: { id: 'main', root, active: acc.id, approvalPolicy: 'auto_review', disabled: [] },
@@ -1039,10 +1088,7 @@ try {
     (e) => e.event === 'context_compacted' && !e.subagent && e.droppedMessages >= 1,
   )
   assert.ok(compacted.length >= 1, 'long turn must drop older turns via context_compacted')
-  assert.ok(
-    compacted[0].beforeTokens > compacted[0].afterTokens,
-    JSON.stringify(compacted[0]),
-  )
+  assert.ok(compacted[0].beforeTokens > compacted[0].afterTokens, JSON.stringify(compacted[0]))
   assert.ok(compacted[0].artifactId, 'dropped transcript must be saved as an artifact')
   const compactText = compactEvs
     .filter((e) => e.event === 'text')
@@ -1315,6 +1361,7 @@ try {
   )
   assert.deepEqual(overflow, [])
   await page.locator('aside [title="Paused worker"]').click()
+  await page.locator('aside .recent.selected [title="Paused worker"]').waitFor()
   if (!(await page.locator('.panel-tabs').isVisible()))
     await page.locator('header [title="Open workspace panel"]').click()
   await page.locator('.panel-tabs button').filter({ hasText: 'Subagents' }).click()

@@ -95,7 +95,7 @@ try {
             }
         }
     }
-    foreach ($shot in @('home','board','changes-panel','model-picker','settings','approval','providers','chatgpt-login')) {
+    foreach ($shot in @('home','board','changes-panel','model-picker')) {
         $doc = "docs/$shot.png"
         if (Test-Path -LiteralPath (Join-Path $root $doc) -PathType Leaf) {
             $common[$doc] = Join-Path $root $doc

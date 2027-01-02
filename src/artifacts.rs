@@ -10,7 +10,7 @@ use std::{
 };
 
 pub const SPILL_THRESHOLD: usize = 12_000;
-const MAX_TEXT_ARTIFACT: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_TEXT_ARTIFACT: usize = 8 * 1024 * 1024;
 const MAX_BINARY_ARTIFACT: usize = 10 * 1024 * 1024;
 
 pub fn tools() -> Vec<Value> {
@@ -68,7 +68,7 @@ fn clip(s: &str, max: usize) -> String {
 fn file_path(home: &Path, key: &str, ext: &str) -> Res<PathBuf> {
     let parsed = uuid::Uuid::parse_str(key).map_err(|_| "Invalid artifact ID.")?;
     let clean_ext = match ext {
-        "txt" | "json" | "md" | "log" | "png" | "jpg" | "webp" | "html" => ext,
+        "txt" | "json" | "md" | "log" | "patch" | "png" | "jpg" | "webp" | "html" => ext,
         _ => "txt",
     };
     Ok(dir(home)?.join(format!("{parsed}.{clean_ext}")))
@@ -93,6 +93,8 @@ pub fn save_text(
         "md"
     } else if kind == "log" {
         "log"
+    } else if kind == "patch" {
+        "patch"
     } else {
         "txt"
     };

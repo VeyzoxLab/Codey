@@ -230,8 +230,8 @@ export function RoutingDialog({ delegate }: { delegate: boolean }) {
                       'Tin nhắn tiếp theo sẽ giao việc cho agent này kèm lịch sử trò chuyện.',
                     )
                   : tr(
-                      'Plans the work, reviews changes and replies to you.',
-                      'Lập kế hoạch, duyệt thay đổi và trả lời bạn.',
+                      'Plans the work, may delegate helper subagents, reviews changes and replies to you.',
+                      'Lập kế hoạch, có thể giao việc cho subagent helper, duyệt thay đổi và trả lời bạn.',
                     )
               }
               value={planner}
@@ -241,8 +241,8 @@ export function RoutingDialog({ delegate }: { delegate: boolean }) {
               <RolePicker
                 label={tr('Executor model', 'Model thực thi')}
                 hint={tr(
-                  'Follows the plan, edits files and runs checks within your permissions.',
-                  'Làm theo kế hoạch, sửa tệp và chạy kiểm thử trong phạm vi quyền bạn cấp.',
+                  'Follows the plan, may delegate helper subagents, edits files and runs checks within your permissions.',
+                  'Làm theo kế hoạch, có thể giao việc cho subagent helper, sửa tệp và chạy kiểm thử trong phạm vi quyền bạn cấp.',
                 )}
                 value={executor}
                 change={setExecutor}

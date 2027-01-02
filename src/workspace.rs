@@ -91,6 +91,12 @@ pub fn tools() -> Vec<Value> {
             &[],
         ),
         tool(
+            "git_log",
+            "Show recent Git commits (hash, date, author, subject) for the workspace, optionally limited to a relative path.",
+            json!({"path":path,"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Number of commits to return (default 15)."}}),
+            &[],
+        ),
+        tool(
             "git_branch",
             "Create a Git branch in the workspace, switching to it by default. Requires approval.",
             json!({"name":{"type":"string","description":"New branch name."},"checkout":{"type":"boolean","description":"Switch to the new branch (default true)."}}),
@@ -458,9 +464,6 @@ struct IgnoreRule {
 
 impl IgnoreRule {
     fn matches(&self, rel: &str, is_dir: bool) -> bool {
-        if self.dir_only && !is_dir {
-            return false;
-        }
         let candidate = match &self.base {
             Some(base) => match rel.strip_prefix(base.as_str()) {
                 Some(rest) => rest,
@@ -468,7 +471,12 @@ impl IgnoreRule {
             },
             None => rel,
         };
-        self.regex.is_match(candidate)
+        if !self.dir_only || is_dir {
+            return self.regex.is_match(candidate);
+        }
+        candidate
+            .match_indices('/')
+            .any(|(index, _)| self.regex.is_match(&candidate[..index]))
     }
 }
 
@@ -497,24 +505,37 @@ fn gitignore_regex(pattern: &str, anchored: bool) -> Option<Regex> {
             }
             '?' => out.push_str("[^/]"),
             '[' => {
-                let mut class = String::from("[");
+                let mut inner = String::new();
                 let mut closed = false;
                 for next in chars.by_ref() {
-                    if next == ']' {
-                        class.push(']');
+                    if next == ']' && !inner.is_empty() {
                         closed = true;
                         break;
                     }
-                    if next == '\\' || next == '^' {
-                        class.push('\\');
-                    }
-                    class.push(next);
+                    inner.push(next);
                 }
-                if closed {
-                    out.push_str(&class);
-                } else {
+                if !closed {
                     out.push_str("\\[");
+                    continue;
                 }
+                let mut body = inner.as_str();
+                let negated = body.starts_with(['!', '^']);
+                if negated {
+                    body = &body[1..];
+                }
+                if body.is_empty() {
+                    return None;
+                }
+                let escaped: String = body
+                    .chars()
+                    .map(|c| match c {
+                        '\\' | ']' | '[' | '^' | '-' => format!("\\{c}"),
+                        other => other.to_string(),
+                    })
+                    .collect();
+                out.push_str(if negated { "[^" } else { "[" });
+                out.push_str(&escaped);
+                out.push(']');
             }
             other => out.push_str(&regex::escape(&other.to_string())),
         }
@@ -771,7 +792,7 @@ fn list_or_search(
                         continue;
                     }
                     emitted = j + 1;
-                    let item = if j == i {
+                    let item = if term.is_match(extra) {
                         json!({"path":rel,"line":j+1,"text":clipped(extra,512)})
                     } else {
                         json!({"path":rel,"line":j+1,"text":clipped(extra,512),"context":true})
@@ -803,28 +824,78 @@ fn list_or_search(
 
 // Continue draining after the visible limit so a verbose process cannot block
 // on a full OS pipe. The time limit covers both streams and process exit.
-async fn drain(mut stream: impl AsyncRead + Unpin) -> io::Result<(String, bool)> {
-    let mut output = Vec::new();
+fn decode_text(pending: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(text) => {
+                out.push_str(text);
+                pending.clear();
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                let bad = error.error_len();
+                if valid > 0 {
+                    out.push_str(&String::from_utf8_lossy(&pending[..valid]));
+                    pending.drain(..valid);
+                }
+                match bad {
+                    Some(len) => {
+                        let len = len.clamp(1, pending.len());
+                        out.push('\u{fffd}');
+                        pending.drain(..len);
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn drain(
+    mut stream: impl AsyncRead + Unpin,
+    redact: &[(String, String)],
+) -> io::Result<(String, bool)> {
+    let mut output = String::new();
     let mut buffer = [0; 8192];
     let mut truncated = false;
+    let mut redactor = crate::vault::StreamRedactor::new(redact);
+    let mut pending = Vec::new();
+    let push = |text: String, output: &mut String, truncated: &mut bool| {
+        let room = (MAX_OUTPUT / 2).saturating_sub(output.len());
+        let keep = text.floor_char_boundary(text.len().min(room));
+        *truncated |= keep < text.len();
+        output.push_str(&text[..keep]);
+    };
     loop {
         let n = stream.read(&mut buffer).await?;
         if n == 0 {
             break;
         }
-        let keep = n.min(MAX_OUTPUT / 2 - output.len());
-        truncated |= keep < n;
-        output.extend_from_slice(&buffer[..keep]);
+        pending.extend_from_slice(&buffer[..n]);
+        let text = decode_text(&mut pending);
+        if !text.is_empty() {
+            push(redactor.push(&text), &mut output, &mut truncated);
+        }
     }
-    Ok((String::from_utf8_lossy(&output).into_owned(), truncated))
+    if !pending.is_empty() {
+        let text = String::from_utf8_lossy(&pending).into_owned();
+        push(redactor.push(&text), &mut output, &mut truncated);
+    }
+    push(redactor.finish(), &mut output, &mut truncated);
+    Ok((output, truncated))
 }
 
 pub(crate) async fn command(
     root: &Path,
     script: &str,
     access: crate::sandbox::Access,
+    env: &[(String, String)],
+    redact: &[(String, String)],
 ) -> Result<Value, String> {
-    command_timeout(root, script, access, 45).await
+    command_timeout(root, script, access, 45, env, redact).await
 }
 
 pub(crate) async fn command_timeout(
@@ -832,16 +903,18 @@ pub(crate) async fn command_timeout(
     script: &str,
     access: crate::sandbox::Access,
     timeout_secs: u64,
+    env: &[(String, String)],
+    redact: &[(String, String)],
 ) -> Result<Value, String> {
     if script.trim().is_empty() || script.len() > 16 * 1024 || script.contains('\0') {
         return Err("Expected a non-empty command up to 16 KiB.".into());
     }
-    let mut child = crate::sandbox::shell(&workspace(root)?, script, access)
+    let mut child = crate::sandbox::shell_with_env(&workspace(root)?, script, access, env.to_vec())
         .await
         .map_err(|e| format!("Could not start workspace command: {e}"))?;
     let out = child.stdout.take().ok_or("No stdout pipe.")?;
     let err = child.stderr.take().ok_or("No stderr pipe.")?;
-    let wait = async { tokio::try_join!(child.wait(), drain(out), drain(err)) };
+    let wait = async { tokio::try_join!(child.wait(), drain(out, redact), drain(err, redact)) };
     let (status, (stdout, out_cut), (stderr, err_cut)) =
         timeout(Duration::from_secs(timeout_secs), wait)
             .await
@@ -861,6 +934,10 @@ fn git_base(root: &Path, args: &[&str], paths: &[&str]) -> Command {
         "core.fsmonitor=false",
         "-c",
         "core.quotePath=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgSign=false",
     ])
     .args(args);
     if !paths.is_empty() {
@@ -915,7 +992,7 @@ async fn git_cmd(root: &Path, args: &[&str], paths: &[&str]) -> Result<(String, 
         .map_err(|_| "git was not found on this machine.")?;
     let out = child.stdout.take().ok_or("No stdout pipe.")?;
     let err = child.stderr.take().ok_or("No stderr pipe.")?;
-    let wait = async { tokio::try_join!(child.wait(), drain(out), drain(err)) };
+    let wait = async { tokio::try_join!(child.wait(), drain(out, &[]), drain(err, &[])) };
     let (status, (stdout, out_cut), _) = timeout(Duration::from_secs(15), wait)
         .await
         .map_err(|_| "git command timed out.")?
@@ -935,7 +1012,15 @@ async fn git_write(
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<(bool, Vec<u8>, String, bool), String> {
-    let mut command = git_base(root, args, paths);
+    git_output(git_base(root, args, paths), stdin, timeout_secs, max_bytes).await
+}
+
+async fn git_output(
+    mut command: Command,
+    stdin: Option<&[u8]>,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(bool, Vec<u8>, String, bool), String> {
     if stdin.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -958,12 +1043,17 @@ async fn git_write(
             .read_to_end(&mut buf)
             .await
             .map_err(|_| "Could not read Git output.".to_string())?;
+        // Let Git finish writing even when we only keep a bounded prefix.
+        tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink())
+            .await
+            .map_err(|e| e.to_string())?;
         Ok::<Vec<u8>, String>(buf)
     };
     let read_err = async {
         let mut buf = Vec::new();
         let mut limited = stderr.take(8_192);
         let _ = limited.read_to_end(&mut buf).await;
+        let _ = tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink()).await;
         Ok::<String, String>(String::from_utf8_lossy(&buf).into_owned())
     };
     let wait = async {
@@ -1017,11 +1107,18 @@ async fn git_commit(root: &Path, args: &Value) -> Result<Value, String> {
     if message.is_empty() || message.len() > 2000 || message.contains('\0') {
         return Err("Enter a commit message up to 2000 characters.".into());
     }
+    let (prefix, prefix_cut) = git_cmd(root, &["rev-parse", "--show-prefix"], &[]).await?;
+    let prefix = prefix.trim_end_matches(['\r', '\n']);
+    if prefix_cut || (!prefix.is_empty() && !prefix.ends_with('/')) || prefix.contains('\u{fffd}') {
+        return Err("Invalid Git folder path.".into());
+    }
     let (raw, cut) = git_cmd(
         root,
         &[
             "status",
             "--porcelain=v1",
+            "-z",
+            "--no-renames",
             "--untracked-files=all",
             "--ignore-submodules=all",
         ],
@@ -1031,17 +1128,38 @@ async fn git_commit(root: &Path, args: &Value) -> Result<Value, String> {
     if cut {
         return Err("Too many changes to commit safely in one step.".into());
     }
-    if raw.trim().is_empty() {
-        return Err("Nothing to commit in this workspace.".into());
+    let mut paths = Vec::new();
+    for entry in git_records(&raw) {
+        let Some((code, repo_path)) = entry.split_at_checked(3) else {
+            continue;
+        };
+        if !code.ends_with(' ') {
+            continue;
+        }
+        let Some(name) = repo_path.strip_prefix(prefix) else {
+            continue;
+        };
+        if !name.is_empty() && git_file(root, name) {
+            paths.push(name.to_owned());
+        }
     }
-    let (ok, _out, err, _) = git_write(root, &["add", "-A"], &["."], None, 15, MAX_OUTPUT).await?;
+    if paths.is_empty() {
+        return Err(if raw.is_empty() {
+            "Nothing to commit in this workspace.".into()
+        } else {
+            "Nothing safe to commit in this workspace (protected files are excluded).".into()
+        });
+    }
+    let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let (ok, _out, err, _) =
+        git_write(root, &["add", "-A"], &path_refs, None, 15, MAX_OUTPUT).await?;
     if !ok {
         return Err(format!("Git could not stage changes: {}", git_error(&err)));
     }
     let (ok, out, err, _) = git_write(
         root,
         &["commit", "-m", message],
-        &["."],
+        &path_refs,
         None,
         30,
         MAX_OUTPUT,
@@ -1077,7 +1195,7 @@ async fn worktree_cleanup(root: &Path, dest: &Path) {
 
 /// Create a detached worktree at HEAD and overlay the current tracked diff and
 /// untracked files so the isolated agent starts from the same working state.
-pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<(), String> {
+pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<String, String> {
     let root = workspace(root)?;
     let (prefix, prefix_cut) = git_cmd(&root, &["rev-parse", "--show-prefix"], &[]).await?;
     if prefix_cut || !prefix.trim().is_empty() {
@@ -1119,7 +1237,14 @@ pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<(), Stri
     }
     let (ok, patch, err, cut) = git_write(
         &root,
-        &["diff", "--binary", "HEAD"],
+        &[
+            "diff",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "HEAD",
+        ],
         &[],
         None,
         15,
@@ -1174,43 +1299,80 @@ pub(crate) async fn worktree_create(root: &Path, dest: &Path) -> Result<(), Stri
         worktree_cleanup(&root, dest).await;
         return Err("Too many untracked files for worktree isolation.".into());
     }
-    let mut total = 0_u64;
-    for entry in entries {
-        let rel = match relative(&entry) {
-            Ok(rel) if !rel.as_os_str().is_empty() => rel,
-            _ => {
-                worktree_cleanup(&root, dest).await;
-                return Err("Unsupported untracked path in workspace.".into());
+    let copied: Result<(), String> = (|| {
+        let mut total = 0_u64;
+        for entry in entries {
+            let Ok(rel) = relative(&entry) else {
+                continue;
+            };
+            if rel.as_os_str().is_empty() {
+                continue;
             }
-        };
-        let source = match resolve(&root, &rel, false) {
-            Ok(path) => path,
-            Err(_) => {
-                worktree_cleanup(&root, dest).await;
-                return Err("Links and special files cannot be copied into a worktree.".into());
+            let source = resolve(&root, &rel, false).map_err(|_| {
+                "Links and special files cannot be copied into a worktree.".to_owned()
+            })?;
+            let meta = fs::symlink_metadata(&source).map_err(|e| e.to_string())?;
+            if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+                return Err("Untracked file is binary or too large for worktree isolation.".into());
             }
-        };
-        let meta = fs::symlink_metadata(&source).map_err(|e| e.to_string())?;
-        if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
-            worktree_cleanup(&root, dest).await;
-            return Err("Untracked file is binary or too large for worktree isolation.".into());
+            total += meta.len();
+            if total > 32 * 1024 * 1024 {
+                return Err("Untracked files exceed the 32 MiB worktree limit.".into());
+            }
+            let target = dest.join(&rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::copy(&source, &target).map_err(|e| e.to_string())?;
         }
-        total += meta.len();
-        if total > 32 * 1024 * 1024 {
-            worktree_cleanup(&root, dest).await;
-            return Err("Untracked files exceed the 32 MiB worktree limit.".into());
-        }
-        let target = dest.join(&rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::copy(&source, &target).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = copied {
+        worktree_cleanup(&root, dest).await;
+        return Err(error);
     }
-    Ok(())
+    let baseline = worktree_snapshot(dest).await;
+    if baseline.is_err() {
+        worktree_cleanup(&root, dest).await;
+    }
+    baseline
 }
 
-pub(crate) async fn worktree_capture(dest: &Path, max_bytes: usize) -> Result<Value, String> {
-    let _ = git_write(dest, &["add", "-N", "."], &[], None, 15, MAX_OUTPUT).await;
+// Snapshot the files, including untracked additions, without staging anything
+// in the worker's index or moving its HEAD. Both endpoints are immutable trees.
+async fn worktree_snapshot(dest: &Path) -> Result<String, String> {
+    let index = dest.with_file_name(format!("{}.index", Uuid::new_v4()));
+    let run = async |args: &[&str]| {
+        let mut cmd = git_base(dest, args, &[]);
+        cmd.env("GIT_INDEX_FILE", &index);
+        let (ok, out, err, cut) = git_output(cmd, None, 30, 4096).await?;
+        if !ok || cut {
+            return Err(format!("Could not snapshot worktree: {}", git_error(&err)));
+        }
+        Ok(out)
+    };
+    let result = async {
+        run(&["read-tree", "HEAD"]).await?;
+        run(&["add", "-A", "--", "."]).await?;
+        let tree = run(&["write-tree"]).await?;
+        let tree = String::from_utf8(tree).map_err(|e| e.to_string())?;
+        let tree = tree.trim();
+        if tree.is_empty() || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid worktree snapshot ID.".into());
+        }
+        Ok(tree.to_owned())
+    }
+    .await;
+    let _ = fs::remove_file(index);
+    result
+}
+
+pub(crate) async fn worktree_capture(
+    dest: &Path,
+    baseline: &str,
+    max_bytes: usize,
+) -> Result<Value, String> {
+    let end = worktree_snapshot(dest).await?;
     let (ok, out, err, cut) = git_write(
         dest,
         &[
@@ -1219,7 +1381,10 @@ pub(crate) async fn worktree_capture(dest: &Path, max_bytes: usize) -> Result<Va
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            "HEAD",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            baseline,
+            &end,
         ],
         &[],
         None,
@@ -1230,17 +1395,24 @@ pub(crate) async fn worktree_capture(dest: &Path, max_bytes: usize) -> Result<Va
     if !ok {
         return Err(format!("Could not read worktree diff: {}", git_error(&err)));
     }
-    let (names, names_cut) = git_cmd(dest, &["diff", "--name-only", "-z", "HEAD"], &[])
-        .await
-        .unwrap_or_default();
-    let files: Vec<Value> = git_records(&names)
-        .take(200)
-        .map(|name| json!(name))
-        .collect();
+    if cut {
+        return Err(format!(
+            "Worktree patch exceeds the {max_bytes} byte artifact limit."
+        ));
+    }
+    if baseline != end && out.is_empty() {
+        return Err("Git returned an empty patch for different worktree snapshots.".into());
+    }
+    let diff = String::from_utf8(out).map_err(|_| "Worktree patch is not valid UTF-8.")?;
+    let (names, names_cut) =
+        git_cmd(dest, &["diff", "--name-only", "-z", baseline, &end], &[]).await?;
+    let mut records = git_records(&names);
+    let files: Vec<_> = records.by_ref().take(200).collect();
     Ok(json!({
-        "diff": String::from_utf8_lossy(&out),
-        "bytes": out.len(),
-        "truncated": cut || names_cut,
+        "diff": diff,
+        "bytes": diff.len(),
+        "truncated": false,
+        "filesTruncated": names_cut || records.next().is_some(),
         "files": files,
     }))
 }
@@ -1278,12 +1450,12 @@ pub(crate) struct ExternalChange {
     pub after: Option<String>,
 }
 
-async fn git_blob(root: &Path, commit: &str, repo_path: &str) -> Result<Option<String>, String> {
+async fn git_blob(root: &Path, commit: &str, repo_path: &str) -> Result<String, String> {
     let spec = format!("{commit}:{repo_path}");
     let (ok, out, _err, cut) =
         git_write(root, &["cat-file", "blob", &spec], &[], None, 10, MAX_FILE).await?;
     if !ok {
-        return Ok(None);
+        return Err("Cannot read the pre-command blob.".into());
     }
     if cut || out.len() > MAX_FILE {
         return Err("File too large to checkpoint.".into());
@@ -1291,9 +1463,7 @@ async fn git_blob(root: &Path, commit: &str, repo_path: &str) -> Result<Option<S
     if out.contains(&0) {
         return Err("Binary file skipped.".into());
     }
-    String::from_utf8(out)
-        .map(Some)
-        .map_err(|_| "Non-UTF-8 file skipped.".into())
+    String::from_utf8(out).map_err(|_| "Non-UTF-8 file skipped.".into())
 }
 
 /// Capture a baseline for shell commands without mutating the repository.
@@ -1312,7 +1482,7 @@ pub(crate) async fn git_baseline(root: &Path) -> Option<GitBaseline> {
         .await
         .ok()?;
     let prefix = prefix.trim_end_matches(['\r', '\n']).to_owned();
-    if prefix_cut || prefix.contains("..") || prefix.chars().any(char::is_control) {
+    if prefix_cut || prefix.contains('\u{fffd}') || prefix.chars().any(char::is_control) {
         return None;
     }
     let (dirty, dirty_cut) = git_cmd(
@@ -1343,8 +1513,14 @@ pub(crate) async fn git_baseline(root: &Path) -> Option<GitBaseline> {
     };
     let (raw, raw_cut) = git_cmd(
         &root,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-        &[],
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+        ],
+        &["."],
     )
     .await
     .ok()?;
@@ -1364,46 +1540,63 @@ pub(crate) async fn git_external_changes(
     baseline: &GitBaseline,
 ) -> Result<Vec<ExternalChange>, String> {
     let root = workspace(root)?;
+    // Compare with the pre-command tree, not HEAD. A command can revert a
+    // dirty file or commit its result, leaving a clean git status.
     let (raw, cut) = git_cmd(
         &root,
         &[
-            "status",
-            "--porcelain=v1",
+            "diff",
+            "--name-status",
+            "--no-relative",
             "-z",
             "--no-renames",
-            "--untracked-files=all",
             "--ignore-submodules=all",
+            &baseline.commit,
         ],
         &["."],
     )
     .await?;
-    if cut {
+    let (others, others_cut) = git_cmd(
+        &root,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "-z",
+        ],
+        &["."],
+    )
+    .await?;
+    if cut || others_cut {
         return Err("Too many changed files to checkpoint.".into());
     }
+    let mut fields = git_records(&raw);
+    let tracked = std::iter::from_fn(|| Some((fields.next()?, fields.next()?)));
+    let new_files = git_records(&others)
+        .filter(|path| !baseline.untracked.contains(*path))
+        .map(|path| ("A", path));
+    let mut seen = HashSet::new();
     let mut changes = Vec::new();
-    for entry in git_records(&raw) {
-        let Some((code, path)) = entry.split_at_checked(3) else {
+    for (code, repo_path) in tracked.chain(new_files) {
+        let Some(path) = repo_path.strip_prefix(&baseline.prefix) else {
             continue;
         };
-        if !code.ends_with(' ') {
+        if !seen.insert(repo_path) || path.contains(['\u{fffd}', '\\']) {
             continue;
         }
         let rel = match relative(path) {
             Ok(rel) if !rel.as_os_str().is_empty() => rel,
             _ => continue,
         };
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        let repo_path = format!("{}{}", baseline.prefix, rel_str);
-        if repo_path.contains('\n') || repo_path.contains('\0') || repo_path.contains(':') {
-            continue;
-        }
-        let before = match git_blob(&root, &baseline.commit, &repo_path).await {
-            Ok(value) => value,
-            Err(_) => continue,
+        let before = match code {
+            "A" if !baseline.untracked.contains(repo_path) => None,
+            "M" | "D" => match git_blob(&root, &baseline.commit, repo_path).await {
+                Ok(value) => Some(value),
+                Err(_) => continue,
+            },
+            _ => continue,
         };
-        if before.is_none() && baseline.untracked.contains(&repo_path) {
-            continue;
-        }
         let after = match snapshot(&root, &rel) {
             Ok(value) => value,
             Err(_) => continue,
@@ -1540,16 +1733,70 @@ async fn git_diff(root: &Path, args: &Value) -> Result<Value, String> {
     Ok(json!({"exit_code":0,"success":true,"stdout":stdout,"stderr":"","truncated":truncated}))
 }
 
+async fn git_log(root: &Path, args: &Value) -> Result<Value, String> {
+    let rel = if args.get("path").is_some() {
+        relative(string(args, "path")?)?
+    } else {
+        PathBuf::new()
+    };
+    resolve(root, &rel, false)?;
+    let scope = if rel.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        rel.to_string_lossy().replace('\\', "/")
+    };
+    let limit = args["limit"].as_u64().unwrap_or(15).clamp(1, 50);
+    let (raw, cut) = git_cmd(
+        root,
+        &[
+            "log",
+            "--date=short",
+            "--no-show-signature",
+            "--no-notes",
+            "--format=%H\u{1f}%ad\u{1f}%an\u{1f}%s\u{1e}",
+            "-n",
+            &limit.to_string(),
+        ],
+        &[&scope],
+    )
+    .await?;
+    let mut commits = Vec::new();
+    for record in raw.split('\u{1e}') {
+        let record = record.trim_start_matches(['\r', '\n']);
+        let fields: Vec<&str> = record.split('\u{1f}').collect();
+        if fields.len() < 4 || fields[0].trim().is_empty() {
+            continue;
+        }
+        commits.push(json!({
+            "hash": fields[0].trim(),
+            "date": fields[1].trim(),
+            "author": fields[2].trim(),
+            "subject": fields[3].trim(),
+        }));
+    }
+    Ok(json!({"count": commits.len(), "commits": commits, "truncated": cut}))
+}
+
 pub async fn call(root: &Path, name: &str, args: Value) -> Result<Value, String> {
     let root = workspace(root)?;
     if name == "run_command" {
-        return command(&root, string(&args, "command")?, Default::default()).await;
+        return command(
+            &root,
+            string(&args, "command")?,
+            Default::default(),
+            &[],
+            &[],
+        )
+        .await;
     }
     if name == "git_status" {
         return git_status(&root).await;
     }
     if name == "git_diff" {
         return git_diff(&root, &args).await;
+    }
+    if name == "git_log" {
+        return git_log(&root, &args).await;
     }
     if name == "git_commit" {
         return git_commit(&root, &args).await;
@@ -1679,40 +1926,32 @@ mod tests {
         }
     }
 
+    fn test_git(cwd: &Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new("git");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        }
+        let result = cmd.current_dir(cwd).args(args).output().unwrap();
+        assert!(
+            result.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
     #[tokio::test]
     async fn git_stays_within_selected_directory_and_omits_protected_files() {
         let dir = Fixture::new();
         let root = dir.0.join("dự án");
         fs::create_dir_all(root.join("sub")).unwrap();
-        let git = |args: &[&str]| {
-            let mut cmd = std::process::Command::new("git");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let result = cmd
-                .current_dir(&dir.0)
-                .args([
-                    "-c",
-                    "user.name=Codey",
-                    "-c",
-                    "user.email=test@example.org",
-                    "-c",
-                    "commit.gpgSign=false",
-                    "-c",
-                    "core.autocrlf=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        };
+        let git = |args: &[&str]| test_git(&dir.0, args);
         git(&["init", "--quiet"]);
+        git(&["config", "user.name", "Codey"]);
+        git(&["config", "user.email", "test@example.org"]);
+        git(&["config", "commit.gpgSign", "false"]);
+        git(&["config", "core.autocrlf", "false"]);
         let files = [
             ("outer.txt", "PARENT"),
             ("dự án/sub/.env.local", "HIDDEN"),
@@ -1947,6 +2186,35 @@ mod tests {
             src_names.iter().any(|n| n.ends_with("visible.txt")),
             "{src_names:?}"
         );
+        let inside = call(
+            root,
+            "search_files",
+            json!({"query":"needle","path":"build"}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            inside["matches"].as_array().unwrap().is_empty(),
+            "search inside ignored folder leaked: {inside}"
+        );
+        let list_inside = call(root, "list_files", json!({"path":"build"}))
+            .await
+            .unwrap();
+        assert!(
+            list_inside["entries"].as_array().unwrap().is_empty(),
+            "list inside ignored folder leaked: {list_inside}"
+        );
+    }
+
+    #[test]
+    fn gitignore_negated_classes_and_dir_rules() {
+        let rules = parse_gitignore(None, "[!a]b\nsecrets/\n");
+        assert!(is_ignored(&rules, "cb", false));
+        assert!(!is_ignored(&rules, "ab", false));
+        assert!(is_ignored(&rules, "secrets", true));
+        assert!(is_ignored(&rules, "secrets/file.txt", false));
+        assert!(is_ignored(&rules, "nested/secrets/file.txt", false));
+        assert!(!is_ignored(&rules, "secrets", false));
     }
 
     #[tokio::test]
@@ -2062,19 +2330,7 @@ mod tests {
         let project = root.join("project");
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&home).unwrap();
-        let git = |cwd: &Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .current_dir(cwd)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {:?}: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
+        let git = test_git;
         git(&project, &["init"]);
         git(&project, &["config", "user.name", "Codey Test"]);
         git(&project, &["config", "user.email", "codey@example.invalid"]);
@@ -2092,11 +2348,45 @@ mod tests {
         assert!(rejected.is_err());
 
         fs::write(project.join("readme.md"), "second\n").unwrap();
+        fs::write(project.join(".env.local"), "SECRET").unwrap();
+        let hook = project.join(".git").join("hooks").join("pre-commit");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let committed = call(&project, "git_commit", json!({"message":"second commit"}))
             .await
             .unwrap();
         assert_eq!(committed["success"], true);
         assert_eq!(committed["commit"].as_str().unwrap().len(), 40);
+        let (show, _) = git_cmd(&project, &["show", "--stat", "--format=", "HEAD"], &[])
+            .await
+            .unwrap();
+        assert!(!show.contains(".env.local"), "{show}");
+        let (others, _) = git_cmd(
+            &project,
+            &["ls-files", "--others", "--exclude-standard"],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert!(others.contains(".env.local"), "{others}");
+        let log = call(&project, "git_log", json!({"limit": 5}))
+            .await
+            .unwrap();
+        assert_eq!(log["count"], 2, "{log}");
+        assert_eq!(log["commits"][0]["subject"], "second commit");
+        assert_eq!(log["commits"][1]["subject"], "initial");
+        assert_eq!(log["commits"][0]["hash"].as_str().unwrap().len(), 40);
+        assert!(
+            call(&project, "git_log", json!({"path": ".env.local"}))
+                .await
+                .is_err()
+        );
+        fs::remove_file(&hook).unwrap();
         assert!(
             call(&project, "git_commit", json!({"message":"empty"}))
                 .await
@@ -2107,14 +2397,27 @@ mod tests {
         fs::write(project.join("readme.md"), "dirty\n").unwrap();
         fs::write(project.join("new.txt"), "untracked\n").unwrap();
         let wt = home.join("worktrees").join("sub-1");
-        worktree_create(&project, &wt).await.unwrap();
+        let start = worktree_create(&project, &wt).await.unwrap();
         assert_eq!(fs::read_to_string(wt.join("readme.md")).unwrap(), "dirty\n");
         assert_eq!(
             fs::read_to_string(wt.join("new.txt")).unwrap(),
             "untracked\n"
         );
+        assert!(
+            !wt.join(".env.local").exists(),
+            "protected files must not be copied into a worktree"
+        );
+        let empty = worktree_capture(&wt, &start, MAX_FILE).await.unwrap();
+        assert_eq!(empty["bytes"], 0);
+        git(&wt, &["diff", "--cached", "--exit-code"]);
         fs::write(wt.join("inside.txt"), "isolated\n").unwrap();
-        let capture = worktree_capture(&wt, 512 * 1024).await.unwrap();
+        git(&wt, &["add", "inside.txt"]);
+        git(&wt, &["commit", "-m", "isolated"]);
+        let capture = worktree_capture(&wt, &start, MAX_FILE).await.unwrap();
+        assert_eq!(capture["files"], json!(["inside.txt"]));
+        let patch = home.join("worker.patch");
+        fs::write(&patch, capture["diff"].as_str().unwrap()).unwrap();
+        git(&project, &["apply", "--check", patch.to_str().unwrap()]);
         assert!(
             capture["diff"].as_str().unwrap().contains("inside.txt"),
             "{capture}"
@@ -2126,6 +2429,15 @@ mod tests {
                 .iter()
                 .any(|f| f == "inside.txt")
         );
+        fs::write(wt.join("large.txt"), "line\n".repeat(110_000)).unwrap();
+        assert!(worktree_capture(&wt, &start, 512 * 1024).await.is_err());
+        let large = worktree_capture(&wt, &start, crate::artifacts::MAX_TEXT_ARTIFACT)
+            .await
+            .unwrap();
+        assert!(large["bytes"].as_u64().unwrap() > 512 * 1024);
+        assert_eq!(large["truncated"], false);
+        fs::write(&patch, large["diff"].as_str().unwrap()).unwrap();
+        git(&project, &["apply", "--check", patch.to_str().unwrap()]);
         worktree_remove(&project, &wt).await.unwrap();
         assert!(!wt.exists());
 
@@ -2151,6 +2463,83 @@ mod tests {
         // The pre-existing untracked file is skipped rather than risking data loss.
         assert!(!changes.iter().any(|c| c.path == Path::new("new.txt")));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn shell_history_in_subfolder_includes_reverted_files_and_skips_existing_untracked() {
+        let dir = Fixture::new();
+        let project = &dir.0;
+        let sub = project.join("sub");
+        fs::create_dir_all(sub.join("sub")).unwrap();
+        let git = |args: &[&str]| test_git(project, args);
+        git(&["init"]);
+        git(&["config", "user.name", "Codey Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "core.autocrlf", "false"]);
+        fs::write(sub.join("file.txt"), "clean").unwrap();
+        fs::write(sub.join("sub/file.txt"), "other").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "initial"]);
+        fs::write(sub.join("prior.txt"), "prior").unwrap();
+        let before = git_baseline(&sub).await.unwrap();
+        fs::write(sub.join("file.txt"), "edit").unwrap();
+        fs::write(sub.join("prior.txt"), "changed").unwrap();
+        fs::write(project.join("outside.txt"), "outside").unwrap();
+        let changes = git_external_changes(&sub, &before).await.unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, Path::new("file.txt"));
+        assert_eq!(changes[0].before.as_deref(), Some("clean"));
+        assert_eq!(changes[0].after.as_deref(), Some("edit"));
+        let edited = git_baseline(&sub).await.unwrap();
+        fs::write(sub.join("file.txt"), "clean").unwrap();
+        let restored = git_external_changes(&sub, &edited).await.unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].before.as_deref(), Some("edit"));
+        assert_eq!(restored[0].after.as_deref(), Some("clean"));
+    }
+
+    #[tokio::test]
+    async fn approved_shell_receives_injected_environment() {
+        let dir = Fixture::new();
+        let script = if cfg!(windows) {
+            "if ($env:VAULT_TEST_SECRET -ne 's3cr3t-value') { exit 2 }; 'env-ok'"
+        } else {
+            "test \"$VAULT_TEST_SECRET\" = 's3cr3t-value' && printf env-ok"
+        };
+        let value = command_timeout(
+            &dir.0,
+            script,
+            Default::default(),
+            45,
+            &[("VAULT_TEST_SECRET".into(), "s3cr3t-value".into())],
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(value["success"], true, "{value}");
+        assert!(value["stdout"].as_str().unwrap_or("").contains("env-ok"));
+        let leak_script = if cfg!(windows) {
+            "if ($env:VAULT_TEST_SECRET) { $env:VAULT_TEST_SECRET }"
+        } else {
+            "printf '%s' \"$VAULT_TEST_SECRET\""
+        };
+        let redacted = command_timeout(
+            &dir.0,
+            leak_script,
+            Default::default(),
+            45,
+            &[("VAULT_TEST_SECRET".into(), "s3cr3t-value".into())],
+            &[("VAULT_TEST_SECRET".into(), "s3cr3t-value".into())],
+        )
+        .await
+        .unwrap();
+        assert!(
+            !redacted["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("s3cr3t-value"),
+            "{redacted}"
+        );
     }
 
     #[tokio::test]

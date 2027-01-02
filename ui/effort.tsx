@@ -32,14 +32,22 @@ export function effortLabel(value: string) {
   if (!value) return tr('Auto', 'Tự động')
   const k = value.toLowerCase()
   switch (k) {
-    case 'none': return tr('Off', 'Tắt')
-    case 'minimal': return tr('Minimal', 'Tối thiểu')
-    case 'low': return tr('Low', 'Thấp')
-    case 'medium': return tr('Medium', 'Vừa')
-    case 'high': return tr('High', 'Cao')
-    case 'xhigh': return tr('Extra high', 'Rất cao')
-    case 'max': return tr('Max', 'Tối đa')
-    default: return value
+    case 'none':
+      return tr('Off', 'Tắt')
+    case 'minimal':
+      return tr('Minimal', 'Tối thiểu')
+    case 'low':
+      return tr('Low', 'Thấp')
+    case 'medium':
+      return tr('Medium', 'Vừa')
+    case 'high':
+      return tr('High', 'Cao')
+    case 'xhigh':
+      return tr('Extra high', 'Rất cao')
+    case 'max':
+      return tr('Max', 'Tối đa')
+    default:
+      return value
   }
 }
 
@@ -66,14 +74,19 @@ type Props = {
 export function EffortControl({ provider, info, value, onChange, model, disabled }: Props) {
   const [draft, setDraft] = useState(value)
   const levels = info?.efforts
-  const auto = tr('Auto', 'Tự động') + (info?.defaultEffort ? ' · ' + effortLabel(info.defaultEffort) : '')
+  const auto =
+    tr('Auto', 'Tự động') + (info?.defaultEffort ? ' · ' + effortLabel(info.defaultEffort) : '')
   if (levels) {
     if (!levels.length) return null
     if (!model) {
       return (
         <label>
           {tr('Reasoning effort', 'Mức suy luận')}
-          <select aria-label={tr('Reasoning effort', 'Mức suy luận')} value={value} onChange={(e) => onChange(e.target.value)}>
+          <select
+            aria-label={tr('Reasoning effort', 'Mức suy luận')}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          >
             <option value="">{auto}</option>
             {levels.map((level) => (
               <option key={level} value={level}>
@@ -143,11 +156,18 @@ export function EffortControl({ provider, info, value, onChange, model, disabled
       }}
     />
   )
-  if (!model) return <label>{tr('Custom reasoning effort', 'Mức suy luận tùy chỉnh')}{input}</label>
+  if (!model)
+    return (
+      <label>
+        {tr('Custom reasoning effort', 'Mức suy luận tùy chỉnh')}
+        {input}
+      </label>
+    )
   return (
     <div className="effort-strip">
       <small>
-        {tr('Custom reasoning effort', 'Mức suy luận tùy chỉnh')} <span className="ellipsis">{model}</span>
+        {tr('Custom reasoning effort', 'Mức suy luận tùy chỉnh')}{' '}
+        <span className="ellipsis">{model}</span>
       </small>
       <div className="manual-effort">
         {input}

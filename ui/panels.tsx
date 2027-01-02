@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, type FormEvent } from 'react'
 import {
   Maximize2,
   Minimize2,
@@ -31,6 +31,7 @@ import {
   Globe,
   Bot as BotIcon,
   Brain,
+  KeyRound,
 } from 'lucide-react'
 import { useApp, Dialog } from './state'
 import { scriptJob, type Envelope, type Attachment } from './runs'
@@ -894,15 +895,23 @@ function MemoryPanel() {
       .catch(() => {})
 
   useEffect(() => {
+    let active = true
     if (sub === 'memory') void loadMemories()
     if (sub === 'pad')
       void rpc('scratchpad_read', { root, thread: current, scope: 'thread' })
-        .then((r) => setPad(r?.content || ''))
+        .then((r) => {
+          if (active) setPad(r?.content || '')
+        })
         .catch(() => {})
     if (sub === 'rules')
       void rpc('rules_read', { root, thread: current })
-        .then((r) => setRules(ruleScope === 'global' ? r?.global || '' : r?.workspace || ''))
+        .then((r) => {
+          if (active) setRules(ruleScope === 'global' ? r?.global || '' : r?.workspace || '')
+        })
         .catch(() => {})
+    return () => {
+      active = false
+    }
   }, [sub, root, current, ruleScope])
 
   return (
@@ -1117,6 +1126,152 @@ function Skills() {
     </div>
   )
 }
+function VaultPanel() {
+  const { current, data, project, toast, browserThread } = useApp()
+  const [entries, setEntries] = useState<Row[]>([])
+  const [name, setName] = useState('')
+  const [value, setValue] = useState('')
+  const [note, setNote] = useState('')
+  const [scope, setScope] = useState<'thread' | 'project'>('thread')
+  const [saving, setSaving] = useState(false)
+  const threadId = data.threads.some((t) => t.id === current) ? current : browserThread
+  const projectId = project?.id || ''
+  const load = () =>
+    rpc('vault_list', { thread: threadId, projectId })
+      .then((res) => setEntries(res?.entries || []))
+      .catch((e) => toast(message(e)))
+  useEffect(() => {
+    let active = true
+    rpc('vault_list', { thread: threadId, projectId })
+      .then((res) => {
+        if (active) setEntries(res?.entries || [])
+      })
+      .catch((e) => {
+        if (active) toast(message(e))
+      })
+    return () => {
+      active = false
+    }
+  }, [threadId, projectId])
+  async function saveSecret(e: FormEvent) {
+    e.preventDefault()
+    if (!name.trim() || !value) {
+      toast(tr('Enter a variable name and secret value.', 'Nhập tên biến và giá trị bí mật.'))
+      return
+    }
+    const chosen = scope === 'project' && projectId ? 'project' : 'thread'
+    if (chosen === 'thread' && !threadId) {
+      toast(tr('Send a message first to start this chat.', 'Hãy gửi tin nhắn trước để bắt đầu chat.'))
+      return
+    }
+    setSaving(true)
+    try {
+      await rpc('vault_save', {
+        thread: threadId,
+        projectId,
+        item: { name: name.trim(), scope: chosen, value, note: note.trim() },
+      })
+      setName('')
+      setValue('')
+      setNote('')
+      await load()
+      toast(tr('Secret saved. Values stay hidden.', 'Đã lưu bí mật. Giá trị được giữ kín.'))
+    } catch (err) {
+      toast(message(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+  async function removeSecret(id: string) {
+    try {
+      await rpc('vault_delete', { thread: threadId, projectId, id })
+      setEntries((items) => items.filter((item) => item.id !== id))
+      toast(tr('Vault entry deleted', 'Đã xóa mục vault'))
+    } catch (err) {
+      toast(message(err))
+    }
+  }
+  return (
+    <div className="memory-panel vault-panel">
+      <small className="muted">
+        {tr(
+          'Stored locally with OS encryption. Values are write-only: they are never shown here, sent to the AI, or written to logs. The agent can only inject names into command environment variables with vault_inject.',
+          'Lưu cục bộ với mã hóa hệ điều hành. Giá trị chỉ ghi: không hiển thị ở đây, không gửi cho AI và không ghi vào log. Agent chỉ có thể inject tên biến vào biến môi trường của lệnh qua vault_inject.',
+        )}
+      </small>
+      <form className="memory-form" onSubmit={saveSecret}>
+        <input
+          placeholder={tr('Variable name (e.g. API_KEY)', 'Tên biến (vd: API_KEY)')}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <input
+          type="password"
+          placeholder={tr('Secret value (hidden)', 'Giá trị bí mật (ẩn)')}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          autoComplete="new-password"
+          spellCheck={false}
+        />
+        <input
+          placeholder={tr('Note (optional)', 'Ghi chú (tùy chọn)')}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <div className="flex">
+          <select
+            aria-label={tr('Vault scope', 'Phạm vi vault')}
+            value={scope}
+            onChange={(e) => setScope(e.target.value as 'thread' | 'project')}
+          >
+            <option value="thread">{tr('This chat', 'Chat này')}</option>
+            {projectId && <option value="project">{tr('Whole project', 'Cả dự án')}</option>}
+          </select>
+          <div className="grow" />
+          <button type="submit" className="primary" disabled={saving}>
+            <Plus size={13} /> {tr('Save secret', 'Lưu bí mật')}
+          </button>
+        </div>
+      </form>
+      <div className="memory-list">
+        {entries.map((entry) => (
+          <div className="memory-row" key={entry.id}>
+            <div className="flex">
+              <strong>{entry.name}</strong>
+              <span className="role-pill">
+                {entry.scope === 'project' ? tr('Project', 'Dự án') : tr('Chat', 'Chat')}
+              </span>
+              <div className="grow" />
+              <button
+                type="button"
+                className="icon"
+                title={tr('Delete', 'Xóa')}
+                onClick={() => void removeSecret(entry.id)}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+            <small>
+              {entry.note ? entry.note + ' · ' : ''}
+              {entry.updated ? new Date(entry.updated).toLocaleString(uiLocale()) : ''}
+            </small>
+          </div>
+        ))}
+        {!entries.length && (
+          <p className="muted">
+            {tr(
+              'No vault secrets for this chat or project yet.',
+              'Chưa có bí mật vault cho chat hoặc dự án này.',
+            )}
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function Panel({ tab, files }: { tab: string; files: Attachment[] }) {
   const { panel, popup, ordered, root } = useApp()
   const needsRoot = tab === 'files' || tab === 'changes' || tab === 'git' || tab === 'graph'
@@ -1130,6 +1285,7 @@ export function Panel({ tab, files }: { tab: string; files: Attachment[] }) {
     ['browser', Globe, 'Web'],
     ['skills', BookOpen, tr('Skills', 'Kỹ năng')],
     ['memory', Brain, tr('Memory', 'Bộ nhớ')],
+    ['vault', KeyRound, tr('Vault', 'Két bí mật')],
     ['changes', GitCompareArrows, tr('Changes', 'Thay đổi')],
     ['git', GitBranch, 'Git'],
     ['tasks', SquareCheckBig, tr('Tasks', 'Việc')],
@@ -1243,6 +1399,8 @@ export function Panel({ tab, files }: { tab: string; files: Attachment[] }) {
           <SubagentsPanel />
         ) : tab === 'memory' ? (
           <MemoryPanel />
+        ) : tab === 'vault' ? (
+          <VaultPanel />
         ) : needsRoot && !root ? (
           <div className="folder-empty">
             <FolderOpen />

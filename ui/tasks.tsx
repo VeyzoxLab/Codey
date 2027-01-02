@@ -210,7 +210,9 @@ export function Today() {
   const [saving, setSaving] = useState(false)
   const due = project
     ? ordered.filter((t) => !t.archived)
-    : ordered.filter((t) => t.date && t.date <= localDay() && (!t.done || t.date === localDay()))
+    : ordered.filter(
+        (t) => !t.archived && t.date && t.date <= localDay() && (!t.done || t.date === localDay()),
+      )
   const left = due.filter((t) => !t.done).length
   return (
     <section className="today" data-complete={!!due.length && left === 0}>

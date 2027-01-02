@@ -256,7 +256,13 @@ export function Accounts() {
                       <strong>
                         <span className="ellipsis">{a.name}</span>
                         {oauth && <span className="oauth-badge">OAuth</span>}
-                        {active && <CheckCircle2 aria-label={tr('Active', 'Đang dùng')} className="accent" size={16} />}
+                        {active && (
+                          <CheckCircle2
+                            aria-label={tr('Active', 'Đang dùng')}
+                            className="accent"
+                            size={16}
+                          />
+                        )}
                       </strong>
                       <small className="ellipsis">
                         {retired
@@ -276,7 +282,9 @@ export function Accounts() {
                         onClick={() => popup('account', a, 'reconnect')}
                       >
                         <LogIn size={15} />
-                        {result?.signedIn === false ? tr('Sign in', 'Đăng nhập') : tr('Reconnect', 'Kết nối lại')}
+                        {result?.signedIn === false
+                          ? tr('Sign in', 'Đăng nhập')
+                          : tr('Reconnect', 'Kết nối lại')}
                       </button>
                     )}
                     {!retired && (
@@ -321,7 +329,9 @@ export function Accounts() {
                 </div>
                 {pending ? (
                   <small role="status">
-                    {busy[a.id] === 'logout' ? tr('Signing out…', 'Đang đăng xuất…') : tr('Checking…', 'Đang kiểm tra…')}
+                    {busy[a.id] === 'logout'
+                      ? tr('Signing out…', 'Đang đăng xuất…')
+                      : tr('Checking…', 'Đang kiểm tra…')}
                   </small>
                 ) : (
                   <ConnectionNote result={result} model={useModel} provider={a.provider} />
@@ -333,7 +343,11 @@ export function Accounts() {
       )}
 
       <div className="provider-directory-head">
-        <div className="provider-filters" role="group" aria-label={tr('Connection type', 'Loại kết nối')}>
+        <div
+          className="provider-filters"
+          role="group"
+          aria-label={tr('Connection type', 'Loại kết nối')}
+        >
           {[{ id: '' as const, title: tr('All', 'Tất cả') }, ...sections].map(({ id, title }) => (
             <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>
               {title}
@@ -350,7 +364,12 @@ export function Accounts() {
             onChange={(e) => setSearch(e.target.value)}
           />
           {search && (
-            <button type="button" className="icon" title={tr('Clear search', 'Xóa tìm kiếm')} onClick={() => setSearch('')}>
+            <button
+              type="button"
+              className="icon"
+              title={tr('Clear search', 'Xóa tìm kiếm')}
+              onClick={() => setSearch('')}
+            >
               <X size={14} />
             </button>
           )}
@@ -547,7 +566,12 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
       parsedMaxTokens !== undefined &&
       (!Number.isFinite(parsedMaxTokens) || parsedMaxTokens < 64 || parsedMaxTokens > 131072)
     ) {
-      throw new Error(tr('Max tokens must be between 64 and 131072.', 'Giới hạn token phải nằm trong khoảng 64 đến 131072.'))
+      throw new Error(
+        tr(
+          'Max tokens must be between 64 and 131072.',
+          'Giới hạn token phải nằm trong khoảng 64 đến 131072.',
+        ),
+      )
     }
     if (isOAuthFlow) {
       if (
@@ -555,16 +579,30 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
         (!saved || clientId.trim() || clientSecret.trim() || project.trim() !== (saved.project || ''))
       ) {
         if (!clientId.trim().endsWith('.apps.googleusercontent.com')) {
-          throw new Error(tr('Enter a Google OAuth Client ID ending in .apps.googleusercontent.com.', 'Nhập Google OAuth Client ID có đuôi .apps.googleusercontent.com.'))
+          throw new Error(
+            tr(
+              'Enter a Google OAuth Client ID ending in .apps.googleusercontent.com.',
+              'Nhập Google OAuth Client ID có đuôi .apps.googleusercontent.com.',
+            ),
+          )
         }
-        if (!clientSecret.trim()) throw new Error(tr('Enter the Desktop app Client Secret.', 'Nhập Client Secret của ứng dụng Desktop.'))
-        if (!project.trim()) throw new Error(tr('Enter the Google Cloud Project ID.', 'Nhập Google Cloud Project ID.'))
+        if (!clientSecret.trim())
+          throw new Error(
+            tr('Enter the Desktop app Client Secret.', 'Nhập Client Secret của ứng dụng Desktop.'),
+          )
+        if (!project.trim())
+          throw new Error(tr('Enter the Google Cloud Project ID.', 'Nhập Google Cloud Project ID.'))
       }
       return
     }
     if (keyRequired && !key.trim())
-      throw new Error(changedBase ? tr('Re-enter the API key for the new URL.', 'Nhập lại khóa cho URL mới.') : tr('Enter the API key for this account.', 'Nhập khóa API của tài khoản này.'))
-    if (compatible && !base.trim()) throw new Error(tr('Enter the compatible API base URL.', 'Nhập URL gốc của API tương thích.'))
+      throw new Error(
+        changedBase
+          ? tr('Re-enter the API key for the new URL.', 'Nhập lại khóa cho URL mới.')
+          : tr('Enter the API key for this account.', 'Nhập khóa API của tài khoản này.'),
+      )
+    if (compatible && !base.trim())
+      throw new Error(tr('Enter the compatible API base URL.', 'Nhập URL gốc của API tương thích.'))
     if (base.trim()) {
       let url: URL
       try {
@@ -583,7 +621,12 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
         url.search ||
         url.hash
       ) {
-        throw new Error(tr('Use an HTTPS URL or local HTTP URL. Put the API key in its own field.', 'Dùng URL HTTPS hoặc HTTP trên máy này. Hãy nhập khóa API vào ô riêng.'))
+        throw new Error(
+          tr(
+            'Use an HTTPS URL or local HTTP URL. Put the API key in its own field.',
+            'Dùng URL HTTPS hoặc HTTP trên máy này. Hãy nhập khóa API vào ô riêng.',
+          ),
+        )
       }
     }
   }
@@ -641,7 +684,13 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
           created = ev.item
         }
       })
-      if (!created) throw new Error(tr('Did not receive account info after sign-in.', 'Chưa nhận được thông tin tài khoản sau khi đăng nhập.'))
+      if (!created)
+        throw new Error(
+          tr(
+            'Did not receive account info after sign-in.',
+            'Chưa nhận được thông tin tài khoản sau khi đăng nhập.',
+          ),
+        )
       put('accounts', created)
       setSaved(created)
       checks.set(created.id, {
@@ -703,7 +752,13 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
 
   return (
     <Dialog
-      title={item ? tr('Edit account', 'Sửa tài khoản') : codex ? tr('Sign in with ChatGPT', 'Đăng nhập với ChatGPT') : tr('Add account', 'Thêm tài khoản')}
+      title={
+        item
+          ? tr('Edit account', 'Sửa tài khoản')
+          : codex
+            ? tr('Sign in with ChatGPT', 'Đăng nhập với ChatGPT')
+            : tr('Add account', 'Thêm tài khoản')
+      }
       close={() => {
         authAbort.current?.abort()
         popup()
@@ -725,7 +780,13 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
             if (!isOAuthFlow && !chosen) {
               const { selected, check } = await discover()
               if (!open.current) return
-              if (!selected) throw new Error(tr('Enter a chat model ID to save this account.', 'Nhập ID của mô hình trò chuyện để lưu tài khoản.'))
+              if (!selected)
+                throw new Error(
+                  tr(
+                    'Enter a chat model ID to save this account.',
+                    'Nhập ID của mô hình trò chuyện để lưu tài khoản.',
+                  ),
+                )
               chosen = selected
               checked = check
             }
@@ -783,7 +844,11 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
           </label>
 
           {p === 'openrouter' && !saved && (
-            <div className="seg-control" role="tablist" aria-label={tr('OpenRouter connection method', 'Cách kết nối OpenRouter')}>
+            <div
+              className="seg-control"
+              role="tablist"
+              aria-label={tr('OpenRouter connection method', 'Cách kết nối OpenRouter')}
+            >
               <button
                 type="button"
                 role="tab"
@@ -846,7 +911,11 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
                   )}
                 </div>
               )}
-              <div className="seg-control" role="tablist" aria-label={tr('ChatGPT login method', 'Phương thức đăng nhập ChatGPT')}>
+              <div
+                className="seg-control"
+                role="tablist"
+                aria-label={tr('ChatGPT login method', 'Phương thức đăng nhập ChatGPT')}
+              >
                 <button
                   type="button"
                   role="tab"
@@ -877,13 +946,16 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
                 <div className="oauth-saved-note">
                   <ShieldCheck size={16} />
                   <span>
-                    {tr('Google OAuth linked · Project ', 'Đã liên kết Google OAuth · Dự án ')}<code>{saved.project || project}</code>
+                    {tr('Google OAuth linked · Project ', 'Đã liên kết Google OAuth · Dự án ')}
+                    <code>{saved.project || project}</code>
                   </span>
                 </div>
               ) : null}
               <details open={!saved}>
                 <summary>
-                  {saved ? tr('Reconnect Google OAuth', 'Kết nối lại Google OAuth') : tr('Google Desktop App Credentials', 'Thông tin ứng dụng Google Desktop')}
+                  {saved
+                    ? tr('Reconnect Google OAuth', 'Kết nối lại Google OAuth')
+                    : tr('Google Desktop App Credentials', 'Thông tin ứng dụng Google Desktop')}
                 </summary>
                 <div className="details-fields">
                   <label>
@@ -978,7 +1050,10 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
                   <div className="details-fields">
                     {baseField}
                     <small>
-                      {tr('Only use servers you trust. This server receives your API key and chat content.', 'Chỉ dùng máy chủ bạn tin cậy. Máy chủ này sẽ nhận khóa API và nội dung chat.')}
+                      {tr(
+                        'Only use servers you trust. This server receives your API key and chat content.',
+                        'Chỉ dùng máy chủ bạn tin cậy. Máy chủ này sẽ nhận khóa API và nội dung chat.',
+                      )}
                     </small>
                   </div>
                 </details>
@@ -998,7 +1073,9 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
                     setCustom(listMode)
                   }}
                 >
-                  {listMode ? tr('Enter ID manually', 'Nhập ID thủ công') : tr('Pick from list', 'Chọn từ danh sách')}
+                  {listMode
+                    ? tr('Enter ID manually', 'Nhập ID thủ công')
+                    : tr('Pick from list', 'Chọn từ danh sách')}
                 </button>
               )}
             </div>
@@ -1033,7 +1110,9 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
                     setCustom(true)
                     setModelEdited(true)
                   }}
-                  placeholder={codex ? 'auto' : tr('ID or leave blank to auto-pick', 'ID hoặc để trống để tự chọn')}
+                  placeholder={
+                    codex ? 'auto' : tr('ID or leave blank to auto-pick', 'ID hoặc để trống để tự chọn')
+                  }
                   maxLength={512}
                 />
               )}
@@ -1054,7 +1133,9 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
                   }}
                 >
                   <RefreshCw className={autoLoad || pending === 'models' ? 'spin' : ''} />
-                  {autoLoad || pending === 'models' ? tr('Loading', 'Đang tải') : tr('Load models', 'Tải model')}
+                  {autoLoad || pending === 'models'
+                    ? tr('Loading', 'Đang tải')
+                    : tr('Load models', 'Tải model')}
                 </button>
               )}
             </div>
@@ -1120,7 +1201,9 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
                     </button>
                   </div>
                 ) : (
-                  <small>{tr('Generating device code from Codex CLI…', 'Đang tạo mã thiết bị từ Codex CLI…')}</small>
+                  <small>
+                    {tr('Generating device code from Codex CLI…', 'Đang tạo mã thiết bị từ Codex CLI…')}
+                  </small>
                 )}
                 <div className="actions">
                   <button
@@ -1141,7 +1224,9 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
             ) : (
               <>
                 <div className="flex">
-                  <strong>{tr('Complete sign-in in your browser', 'Hoàn tất đăng nhập trong trình duyệt')}</strong>
+                  <strong>
+                    {tr('Complete sign-in in your browser', 'Hoàn tất đăng nhập trong trình duyệt')}
+                  </strong>
                   <RefreshCw size={14} className="spin accent" />
                 </div>
                 <div className="actions">
@@ -1226,10 +1311,26 @@ export function AccountDialog({ item, initial = 'codex' }: { item?: Row; initial
 }
 
 const getApps = () => ({
-  github: { name: 'GitHub', logo: 'github', hint: tr('Read and import issues from a repository.', 'Đọc và nhập issue từ một kho mã.') },
-  linear: { name: 'Linear', logo: 'linear', hint: tr('Import issues assigned to you.', 'Nhập issue đang giao cho bạn.') },
-  mcp: { name: 'MCP · HTTP', logo: 'mcp', hint: tr('Use a Streamable HTTP server.', 'Dùng máy chủ Streamable HTTP.') },
-  stdio: { name: 'MCP · stdio', logo: 'stdio', hint: tr('Run a local MCP server process.', 'Chạy chương trình MCP trên máy.') },
+  github: {
+    name: 'GitHub',
+    logo: 'github',
+    hint: tr('Read and import issues from a repository.', 'Đọc và nhập issue từ một kho mã.'),
+  },
+  linear: {
+    name: 'Linear',
+    logo: 'linear',
+    hint: tr('Import issues assigned to you.', 'Nhập issue đang giao cho bạn.'),
+  },
+  mcp: {
+    name: 'MCP · HTTP',
+    logo: 'mcp',
+    hint: tr('Use a Streamable HTTP server.', 'Dùng máy chủ Streamable HTTP.'),
+  },
+  stdio: {
+    name: 'MCP · stdio',
+    logo: 'stdio',
+    hint: tr('Run a local MCP server process.', 'Chạy chương trình MCP trên máy.'),
+  },
 })
 type AppType = ReturnType<typeof getApps> extends infer T ? keyof T : never
 
@@ -1271,7 +1372,11 @@ export function Apps() {
               title={tr('Allow Agent to use', 'Cho Agent sử dụng')}
               toggle={() => save('apps', { ...a, enabled: !a.enabled })}
             />
-            <button className="icon" title={tr('Disconnect', 'Gỡ kết nối')} onClick={() => popup('delete', a, 'apps')}>
+            <button
+              className="icon"
+              title={tr('Disconnect', 'Gỡ kết nối')}
+              onClick={() => popup('delete', a, 'apps')}
+            >
               <Trash2 />
             </button>
           </div>
@@ -1355,17 +1460,8 @@ export function ConnectDialog({ type }: { type: string }) {
               <input type="url" name="url" placeholder="https://example.org/mcp" required />
             </label>
             <label className="check-row">
-              <input
-                type="checkbox"
-                checked={oauth}
-                onChange={(e) => setOauth(e.target.checked)}
-              />
-              <span>
-                {tr(
-                  'Sign in with browser (OAuth)',
-                  'Đăng nhập bằng trình duyệt (OAuth)',
-                )}
-              </span>
+              <input type="checkbox" checked={oauth} onChange={(e) => setOauth(e.target.checked)} />
+              <span>{tr('Sign in with browser (OAuth)', 'Đăng nhập bằng trình duyệt (OAuth)')}</span>
             </label>
           </>
         )}
@@ -1447,7 +1543,9 @@ export function AppInfo({ item }: { item: Row }) {
             </button>
           </div>
           {error && <p className="error">{error}</p>}
-          {!info.tools?.length && <small>{tr('Server did not advertise any tools.', 'Máy chủ chưa cung cấp công cụ.')}</small>}
+          {!info.tools?.length && (
+            <small>{tr('Server did not advertise any tools.', 'Máy chủ chưa cung cấp công cụ.')}</small>
+          )}
           {info.tools?.map((t: Row) => (
             <details key={t.name}>
               <summary>{t.name}</summary>
@@ -1468,7 +1566,11 @@ export function AppInfo({ item }: { item: Row }) {
               <summary>
                 {tr('Prompts', 'Mẫu lời nhắc')} ({info.prompts.length})
               </summary>
-              <pre>{info.prompts.map((p: Row) => `${p.name}${p.description ? ' — ' + p.description : ''}`).join('\n')}</pre>
+              <pre>
+                {info.prompts
+                  .map((p: Row) => `${p.name}${p.description ? ' — ' + p.description : ''}`)
+                  .join('\n')}
+              </pre>
             </details>
           )}
         </div>

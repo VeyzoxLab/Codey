@@ -7,9 +7,23 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # This public repository uses SHA-256. Fetch the advertised event ref
+      # with matching Git storage, then pin the exact event commit (also for PRs).
+      - name: Check out event commit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $format = switch ($env:GITHUB_SHA.Length) {
+            64 { 'sha256' }
+            40 { 'sha1' }
+            default { throw 'Unexpected Git object format' }
+          }
+          git init "--object-format=$format" .
+          git remote add origin "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git"
+          git fetch --no-tags --no-recurse-submodules origin "$env:GITHUB_REF"
+          git checkout --detach "$env:GITHUB_SHA"
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -20,7 +34,21 @@ jobs:
       - run: npm run check:community
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Stage Node for AppContainer tests
+        shell: pwsh
+        run: |
+          # The hosted tool cache is inaccessible to AppContainer. Expose just
+          # the selected runtime on this disposable runner, never the cache.
+          $runtime = Join-Path $env:ProgramFiles "Codey-CI-Node"
+          New-Item -ItemType Directory -Path $runtime -ErrorAction Stop | Out-Null
+          Copy-Item -LiteralPath (Get-Command node.exe).Source -Destination $runtime
+          icacls.exe $runtime /grant '*S-1-15-2-1:(OI)(CI)(RX)'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot stage the Node test runtime' }
+          $runtime | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - run: npm test
+        env:
+          # Avoid concurrent AppContainer cold starts on the Windows runner.
+          RUST_TEST_THREADS: '1'
       - run: powershell.exe -NoProfile -File scripts/package.ps1 -Variant community
       - run: npm run test:msix
       - run: npm run test:ui

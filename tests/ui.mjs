@@ -202,6 +202,9 @@ try {
   await shot('sync-options')
   await page.locator('.settings-nav').getByText('Data').click()
   const before = await loaded()
+  const fallbackAccount = before.accounts[0].id
+  const fallbackModel = 'example/long-model-name-for-a-backup-2026'
+  assert.equal(fallbackAccount.length, 36)
   await page.locator('#settings-data input[type=file]').setInputFiles({
     name: 'backup.json',
     mimeType: 'application/json',
@@ -216,6 +219,8 @@ try {
           },
         ],
         settings: {
+          fallbackAccount,
+          fallbackModel,
           approvalPolicy: 'auto_edit',
           loadProjectRules: false,
           rememberDrafts: false,
@@ -233,6 +238,8 @@ try {
     '77bf687a-ab45-43f2-a894-c3627f008431',
   )
   assert.equal(after.settings.name, 'An')
+  assert.equal(after.settings.fallbackAccount, fallbackAccount)
+  assert.equal(after.settings.fallbackModel, fallbackModel)
   for (const key of ['approvalPolicy', 'loadProjectRules', 'rememberDrafts', 'disabled'])
     assert.deepEqual(after.settings[key], before.settings[key])
   assert.deepEqual(after.drafts, before.drafts)
@@ -253,6 +260,55 @@ try {
   await shot('sync-mobile')
   await page.locator('.settings-nav').getByText('Agent').click()
   await shot('agent-mobile')
+  // Start with two persisted chats, including one never opened before backup.
+  await page.setViewportSize({ width: 1410, height: 900 })
+  await page.evaluate(async () => {
+    for (const title of ['History test', 'Unopened chat']) {
+      const messages = Array.from({ length: 65 }, (_, i) => ({
+        role: 'user',
+        content: title + ' · Điện ' + i,
+        time: Date.now(),
+      }))
+      const res = await fetch('/api', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-codey': document.querySelector('meta[name=codey]').content,
+        },
+        body: JSON.stringify({ op: 'save', kind: 'threads', item: { title, messages } }),
+      })
+      if (!res.ok) throw new Error(await res.text())
+    }
+  })
+  await page.reload()
+  await page.locator('#message').waitFor()
+  await page.keyboard.press('Control+k')
+  await page.locator('dialog input').first().fill('điện 64')
+  await page.locator('dialog').getByText('History test', { exact: true }).click()
+  await page.getByText('History test · Điện 64', { exact: true }).waitFor()
+  const oldest = page.getByText('History test · Điện 0', { exact: true })
+  assert.equal(await oldest.count(), 0)
+  await button('Show earlier messages').click()
+  await oldest.waitFor()
+  await settingsNav('Data')
+  const download = page.waitForEvent('download')
+  await button('Export data (JSON)').click()
+  const backup = JSON.parse(await readFile(await (await download).path(), 'utf8'))
+  for (const title of ['History test', 'Unopened chat']) {
+    assert.equal(backup.threads.find((t) => t.title === title).messages.length, 65)
+  }
+  await settingsNav('Monitor')
+  await page.getByText('Custom model pricing', { exact: true }).click()
+  const rates = { provider: 'compatible', model: 'alias', input: '1', output: '2', cached: '0.25' }
+  for (const [name, value] of Object.entries(rates))
+    await page.locator('.monitor-page input[name="' + name + '"]').fill(value)
+  await button('Save rate').click()
+  await page.getByText('Pricing updated', { exact: true }).waitFor()
+  assert.deepEqual((await loaded()).settings.modelPricing.compatible.alias, {
+    input: 1,
+    output: 2,
+    cached: 0.25,
+  })
   assert.deepEqual(errors, [])
   console.log('UI checks passed')
 } finally {

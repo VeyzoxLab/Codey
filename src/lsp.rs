@@ -171,15 +171,32 @@ fn find_command(command: &str) -> Option<PathBuf> {
         if !dir.is_absolute() {
             continue;
         }
-        let direct = dir.join(command);
-        if is_executable(&direct) {
-            return Some(direct);
-        }
         #[cfg(windows)]
-        for ext in &extensions {
-            let candidate = dir.join(format!("{command}{ext}"));
-            if is_executable(&candidate) {
-                return Some(candidate);
+        {
+            let direct = dir.join(command);
+            let has_known_ext = direct
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    extensions
+                        .iter()
+                        .any(|known| known.trim_start_matches('.').eq_ignore_ascii_case(ext))
+                });
+            if has_known_ext && is_executable(&direct) {
+                return Some(direct);
+            }
+            for ext in &extensions {
+                let candidate = dir.join(format!("{command}{ext}"));
+                if is_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let direct = dir.join(command);
+            if is_executable(&direct) {
+                return Some(direct);
             }
         }
     }
@@ -200,7 +217,16 @@ fn percent_encode_path(path: &str) -> String {
 
 fn file_uri(path: &Path) -> String {
     let normalized = path.to_string_lossy().replace('\\', "/");
-    if normalized.starts_with('/') {
+    let normalized = if let Some(rest) = normalized.strip_prefix("//?/UNC/") {
+        format!("//{rest}")
+    } else if let Some(rest) = normalized.strip_prefix("//?/") {
+        rest.to_owned()
+    } else {
+        normalized
+    };
+    if normalized.starts_with("//") {
+        format!("file:{}", percent_encode_path(&normalized))
+    } else if normalized.starts_with('/') {
         format!("file://{}", percent_encode_path(&normalized))
     } else {
         format!("file:///{}", percent_encode_path(&normalized))
@@ -279,7 +305,7 @@ async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 type Shared<T> = Arc<Mutex<T>>;
-type DiagnosticMap = Shared<HashMap<String, (u64, Vec<Value>)>>;
+type DiagnosticMap = Shared<HashMap<String, (u64, Option<i64>, Vec<Value>)>>;
 
 struct Session {
     child: Option<tokio::process::Child>,
@@ -316,18 +342,8 @@ impl Session {
     }
 
     fn spawn(&mut self, executable: &Path, spec: &ServerSpec, root: &Path) -> Res<()> {
-        let mut command = if cfg!(windows)
-            && executable.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
-            }) {
-            let mut cmd = tokio::process::Command::new("cmd.exe");
-            cmd.arg("/C").arg(executable).args(&spec.args);
-            cmd
-        } else {
-            let mut cmd = tokio::process::Command::new(executable);
-            cmd.args(&spec.args);
-            cmd
-        };
+        let mut command = tokio::process::Command::new(executable);
+        command.args(&spec.args);
         command.env_clear();
         for name in [
             "PATH",
@@ -413,10 +429,11 @@ impl Session {
                             .map(|list| list.iter().take(200).cloned().collect::<Vec<_>>())
                             .unwrap_or_default();
                         let generation = counter.fetch_add(1, Ordering::Relaxed) + 1;
+                        let version = message["params"]["version"].as_i64();
                         reader_diags
                             .lock()
                             .unwrap()
-                            .insert(uri.to_owned(), (generation, items));
+                            .insert(uri.to_owned(), (generation, version, items));
                         let _ = reader_gen.send_replace(generation);
                     }
                     other => {
@@ -455,22 +472,28 @@ impl Session {
         Ok(())
     }
 
-    async fn send_value(&self, value: &Value) -> Res<()> {
+    async fn send_value(&self, value: &Value, limit: Duration) -> Res<()> {
         let Some(writer) = &self.writer else {
             return Err("LSP writer closed.".into());
         };
-        let mut guard = writer.lock().await;
-        let Some(stdin) = guard.as_mut() else {
-            return Err("LSP writer closed.".into());
+        let bytes = encode_message(value);
+        let write = async {
+            let mut guard = writer.lock().await;
+            let Some(stdin) = guard.as_mut() else {
+                return Err::<(), String>("LSP writer closed.".into());
+            };
+            stdin
+                .write_all(&bytes)
+                .await
+                .map_err(|_| "LSP server disconnected.".to_owned())?;
+            stdin
+                .flush()
+                .await
+                .map_err(|_| "LSP server disconnected.".to_owned())
         };
-        stdin
-            .write_all(&encode_message(value))
+        timeout(limit.max(Duration::from_millis(500)), write)
             .await
-            .map_err(|_| "LSP server disconnected.".to_owned())?;
-        stdin
-            .flush()
-            .await
-            .map_err(|_| "LSP server disconnected.".to_owned())
+            .map_err(|_| "LSP server is not reading requests.".to_owned())?
     }
 
     async fn request(&mut self, method: &str, params: Value, limit: Duration) -> Res<Value> {
@@ -482,7 +505,7 @@ impl Session {
         };
         pending.lock().unwrap().insert(id, tx);
         let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        if let Err(error) = self.send_value(&message).await {
+        if let Err(error) = self.send_value(&message, limit).await {
             if let Some(pending) = &self.pending {
                 pending.lock().unwrap().remove(&id);
             }
@@ -535,8 +558,11 @@ impl Session {
         if !reply.is_object() {
             return Err("LSP initialize returned an invalid response.".into());
         }
-        self.send_value(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}))
-            .await?;
+        self.send_value(
+            &json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+            Duration::from_secs(15),
+        )
+        .await?;
         self.initialized = true;
         Ok(())
     }
@@ -559,31 +585,39 @@ impl Session {
         };
         let mut changes = generation_tx.subscribe();
         let before = *changes.borrow_and_update();
+        let limit = Duration::from_millis(timeout_ms.max(500));
         let version = self.versions.get(&uri).copied().unwrap_or(0) + 1;
         self.versions.insert(uri.clone(), version);
         if version == 1 {
-            self.send_value(&json!({
-                "jsonrpc":"2.0","method":"textDocument/didOpen",
-                "params":{"textDocument":{
-                    "uri":uri,"languageId":language_id(rel),"version":version,"text":content
-                }}
-            }))
+            self.send_value(
+                &json!({
+                    "jsonrpc":"2.0","method":"textDocument/didOpen",
+                    "params":{"textDocument":{
+                        "uri":uri,"languageId":language_id(rel),"version":version,"text":content
+                    }}
+                }),
+                limit,
+            )
             .await?;
         } else {
-            self.send_value(&json!({
-                "jsonrpc":"2.0","method":"textDocument/didChange",
-                "params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":content}]}
-            }))
+            self.send_value(
+                &json!({
+                    "jsonrpc":"2.0","method":"textDocument/didChange",
+                    "params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":content}]}
+                }),
+                limit,
+            )
             .await?;
         }
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(500));
+        let deadline = Instant::now() + limit;
         loop {
             let found = self
                 .diagnostics
                 .as_ref()
                 .and_then(|map| map.lock().unwrap().get(&uri).cloned());
-            if let Some((generation, raw)) = found
+            if let Some((generation, published_version, raw)) = found
                 && generation > before
+                && published_version.is_none_or(|v| v == version)
             {
                 return Ok(format_diagnostics(&rel_label, &raw));
             }
@@ -705,6 +739,7 @@ impl Manager {
             }
             let mut count = 0usize;
             let mut timed_out = false;
+            let mut broken = false;
             for (path, content) in matched {
                 match session
                     .diagnose(&canon, path.as_path(), content, timeout_ms)
@@ -717,8 +752,17 @@ impl Manager {
                     }
                     Err(_) => {
                         timed_out = true;
+                        broken = true;
+                        break;
                     }
                 }
+            }
+            if broken {
+                *session = Session::default();
+                drop(session);
+                self.sessions.lock().await.remove(&key);
+            } else {
+                drop(session);
             }
             servers.push(json!({
                 "name":spec.name,
@@ -771,6 +815,14 @@ mod tests {
         assert_eq!(specs[0].name, "custom");
         assert_eq!(specs[0].extensions, [".rs"]);
         assert!(file_uri(Path::new("/tmp/a b.rs")).contains("a%20b.rs"));
+        assert_eq!(
+            file_uri(Path::new(r"\\?\C:\work\a b.ts")),
+            "file:///C:/work/a%20b.ts"
+        );
+        assert_eq!(
+            file_uri(Path::new(r"\\?\UNC\server\share\a.ts")),
+            "file://server/share/a.ts"
+        );
         assert!(find_command("").is_none());
         assert!(find_command("../node").is_none());
     }

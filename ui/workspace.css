@@ -824,7 +824,12 @@ dialog.approval-dock::backdrop {
   width: 100%;
   min-height: 92px;
   margin-top: 8px;
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font:
+    12px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
 }
 .check-row {
   display: flex;

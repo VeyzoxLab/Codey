@@ -39,6 +39,7 @@ for (const dir of [root, sdk])
   await writeFile(join(dir, 'package.json'), JSON.stringify({ private: true }))
 await writeFile(join(sdk, 'factor.cjs'), 'module.exports=7')
 const routingGoal = 'Build and verify a small Node program'
+const plannerHelperPrompt = 'Khảo sát second.txt cho Orchestrator'
 const models = [
   {
     id: 'nova-base',
@@ -59,6 +60,7 @@ const jobs = [
 ]
 const requests = []
 const outputs = []
+let plannerHelperOk = false
 let startReads
 const readsReady = new Promise((resolve) => {
   startReads = resolve
@@ -75,10 +77,36 @@ const mock = createServer(async (req, res) => {
   const body = JSON.parse(raw)
   requests.push({ path: req.url, model: body.model, reasoning_effort: body.reasoning_effort })
   const last = body.messages.at(-1)
+  const routing = body.messages.some((m) => m.role === 'user' && m.content === routingGoal)
   let call
   let content = 'Đã hoàn tất đối chiếu'
-  if (last.content === routingGoal) content = 'Use factor from the approved SDK.'
-  else if (last.role === 'user' && last.content?.includes('Execute report')) {
+  if (last.role === 'user' && last.content === routingGoal) {
+    call = { name: 'create_subagent', arguments: JSON.stringify({ name: 'Planner Scout' }) }
+  } else if (last.role === 'tool' && last.name === 'create_subagent' && routing) {
+    const ids = body.messages
+      .filter((m) => m.role === 'tool' && m.name === 'create_subagent')
+      .map((m) => JSON.parse(m.content).id)
+    call = {
+      name: 'parallel_subagents',
+      arguments: JSON.stringify({
+        tasks: [{ agent: ids.at(-1), prompt: plannerHelperPrompt }],
+      }),
+    }
+  } else if (last.role === 'user' && last.content === plannerHelperPrompt) {
+    call = { name: 'read_file', arguments: JSON.stringify({ path: 'second.txt' }) }
+  } else if (
+    last.role === 'tool' &&
+    last.name === 'read_file' &&
+    body.messages.some((m) => m.role === 'user' && m.content === plannerHelperPrompt)
+  ) {
+    content = 'Scout thấy second input'
+  } else if (last.role === 'tool' && last.name === 'parallel_subagents' && routing) {
+    const results = JSON.parse(last.content).results || []
+    plannerHelperOk = results.some(
+      (item) => item.status === 'ok' && item.output?.includes('Scout thấy second input'),
+    )
+    content = plannerHelperOk ? 'Use factor from the approved SDK.' : 'Planner helper failed'
+  } else if (last.role === 'user' && last.content?.includes('Execute report')) {
     content = last.content.includes('Result 42') ? 'Verified result 42' : 'Missing evidence'
   } else if (last.role === 'user' && last.content?.includes('Use factor from the approved SDK.')) {
     call = {
@@ -420,9 +448,14 @@ try {
   await shot('sdk-request')
   await allow.click()
   await page.locator('.prose').filter({ hasText: 'Verified result 42' }).waitFor({ timeout: 20000 })
+  assert.equal(plannerHelperOk, true, 'Planner helper should complete and return its report')
   assert.deepEqual(
     requests.slice(7).map((r) => [r.path, r.model, r.reasoning_effort]),
     [
+      ['/a/v1/chat/completions', 'nova-base', 'high'],
+      ['/a/v1/chat/completions', 'nova-base', 'high'],
+      ['/a/v1/chat/completions', 'nova-base', 'high'],
+      ['/a/v1/chat/completions', 'nova-base', 'high'],
       ['/a/v1/chat/completions', 'nova-base', 'high'],
       ...Array(3).fill(['/b/v1/chat/completions', 'worker', 'low']),
       ['/a/v1/chat/completions', 'nova-base', 'high'],

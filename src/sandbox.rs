@@ -8,6 +8,14 @@ pub use tokio::process::{Child, ChildStdout as Output};
 #[cfg(windows)]
 pub use windows::{Child, Output, spawn};
 
+// AppContainer processes cannot rely on the host's module discovery paths.
+// Use only the Windows PowerShell installation for the startup cmdlets.
+#[cfg(windows)]
+pub(crate) const POWERSHELL_MODULES: &str = r#"
+Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
+Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
+"#;
+
 #[cfg(not(windows))]
 pub fn spawn(
     exe: &str,
@@ -15,7 +23,7 @@ pub fn spawn(
     root: Option<&Path>,
     interactive: bool,
 ) -> io::Result<Child> {
-    posix_spawn(exe, args, root, interactive, interactive).spawn()
+    posix_spawn(exe, args, root, interactive, interactive, &[]).spawn()
 }
 
 /// Pure wrapper planner for non-Windows sandboxes so the argument building and
@@ -107,6 +115,7 @@ fn posix_spawn(
     root: Option<&Path>,
     interactive: bool,
     network: bool,
+    extra_env: &[(String, String)],
 ) -> tokio::process::Command {
     use std::process::Stdio;
     let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -151,6 +160,9 @@ fn posix_spawn(
     }
     if let Some(root) = root {
         cmd.current_dir(root);
+    }
+    for (name, value) in extra_env {
+        cmd.env(name, value);
     }
     cmd.kill_on_drop(true)
         .stdin(if interactive {
@@ -249,16 +261,35 @@ impl Access {
     }
 }
 
-pub async fn shell(root: &Path, script: &str, access: Access) -> io::Result<Child> {
+pub async fn shell_with_env(
+    root: &Path,
+    script: &str,
+    access: Access,
+    env: Vec<(String, String)>,
+) -> io::Result<Child> {
     let root = root.to_owned();
     let script = script.to_owned();
     tokio::task::spawn_blocking(move || {
         #[cfg(windows)]
         {
             let system = std::env::var("SystemRoot").map_err(io::Error::other)?;
-            windows::spawn_with_access(&format!(r"{system}\System32\WindowsPowerShell\v1.0\powershell.exe"),
-                &["-NoLogo","-NoProfile","-NonInteractive","-Command",
-                    &format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::CurrentDirectory = $env:CODEY_WORKSPACE; New-PSDrive -Name Codey -PSProvider FileSystem -Root $env:CODEY_WORKSPACE -ErrorAction Stop | Out-Null; Set-Location -LiteralPath 'Codey:\\' -ErrorAction Stop; if ($PWD.Drive.Name -ne 'Codey') {{ exit 91 }}; {script}")],Some(&root),false,&access)
+            let command = format!(
+                r#"[Console]::OutputEncoding = [Text.Encoding]::UTF8
+[Environment]::CurrentDirectory = $env:CODEY_WORKSPACE
+{POWERSHELL_MODULES}
+New-PSDrive -Name Codey -PSProvider FileSystem -Root $env:CODEY_WORKSPACE -ErrorAction Stop | Out-Null
+Set-Location -LiteralPath 'Codey:\' -ErrorAction Stop
+if ($PWD.Drive.Name -ne 'Codey') {{ exit 91 }}
+{script}"#
+            );
+            windows::spawn_with_access(
+                &format!(r"{system}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+                &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &command],
+                Some(&root),
+                false,
+                &access,
+                &env,
+            )
         }
         #[cfg(not(windows))]
         {
@@ -268,16 +299,51 @@ pub async fn shell(root: &Path, script: &str, access: Access) -> io::Result<Chil
                 Some(&root),
                 false,
                 access.network,
+                &env,
             )
             .spawn()
         }
-    }).await?
+    })
+    .await?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn shell_and_hook_cmdlets_load_without_module_discovery() {
+        use tokio::io::AsyncReadExt;
+
+        let system = std::env::var("SystemRoot").unwrap();
+        let command = format!(
+            r#"$ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
+{POWERSHELL_MODULES}
+Get-Command New-PSDrive,Set-Location,Get-Content,Set-Content,New-Object | Out-Null
+if (('{{"tool":"read_file"}}' | ConvertFrom-Json).tool -ne 'read_file') {{ exit 1 }}"#
+        );
+        let mut child = spawn(
+            &format!(r"{system}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &command,
+            ],
+            None,
+            false,
+        )
+        .unwrap();
+        let mut errors = String::new();
+        let mut stderr = child.stderr.take().unwrap();
+        let (status, _) =
+            tokio::try_join!(child.wait(), stderr.read_to_string(&mut errors)).unwrap();
+        assert!(status.success(), "{errors}");
+    }
 
     #[test]
     fn wrapper_plans_scope_files_and_network() {

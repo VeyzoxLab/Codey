@@ -26,7 +26,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     sync::oneshot,
     time::timeout,
@@ -243,7 +243,13 @@ async fn execute(client: &Client, app: &Value, key: &str, request: Request<'_>) 
             }
             Request::Tools => session.tools().await,
             Request::Discover => {
-                let tools = session.tools().await?;
+                let tools = if session.capabilities.is_object()
+                    && session.capabilities.get("tools").is_none()
+                {
+                    Value::Array(Vec::new())
+                } else {
+                    session.tools().await?
+                };
                 let resources = if session.capabilities.get("resources").is_some() {
                     session
                         .resources()
@@ -309,6 +315,7 @@ enum Transport<'a> {
     Stdio {
         child: Box<Child>,
         reader: BufReader<ChildStdout>,
+        input: Vec<u8>,
     },
 }
 
@@ -360,6 +367,7 @@ impl<'a> Transport<'a> {
                 Ok(Self::Stdio {
                     child: Box::new(child),
                     reader,
+                    input: Vec::new(),
                 })
             }
             _ => Err("Unsupported MCP transport type.".into()),
@@ -629,7 +637,11 @@ impl Session<'_> {
                 }
                 Ok(value)
             }
-            Transport::Stdio { child, reader } => {
+            Transport::Stdio {
+                child,
+                reader,
+                input,
+            } => {
                 let mut bytes = body.to_string().into_bytes();
                 bytes.push(b'\n');
                 child
@@ -643,23 +655,27 @@ impl Session<'_> {
                     return Ok(Value::Null);
                 }
                 loop {
-                    let mut line = Vec::new();
-                    let n = (&mut *reader)
-                        .take(self.remaining as u64 + 1)
-                        .read_until(b'\n', &mut line)
-                        .await
-                        .map_err(|_| OFFLINE)?;
-                    self.remaining = self.remaining.checked_sub(n).ok_or(LARGE)?;
+                    if let Some(end) = input.iter().position(|b| *b == b'\n') {
+                        let mut line: Vec<u8> = input.drain(..=end).collect();
+                        while matches!(line.last(), Some(b'\n' | b'\r')) {
+                            line.pop();
+                        }
+                        if line.iter().all(u8::is_ascii_whitespace) {
+                            continue;
+                        }
+                        let reply: Value = serde_json::from_slice(&line).map_err(|_| INVALID)?;
+                        if is_response(&reply, id) || (probe && reply.get("error").is_some()) {
+                            return Ok(reply);
+                        }
+                        continue;
+                    }
+                    let mut chunk = [0u8; 4096];
+                    let n = reader.read(&mut chunk).await.map_err(|_| OFFLINE)?;
                     if n == 0 {
                         return Err(OFFLINE.into());
                     }
-                    if line.iter().all(u8::is_ascii_whitespace) {
-                        continue;
-                    }
-                    let reply: Value = serde_json::from_slice(&line).map_err(|_| INVALID)?;
-                    if is_response(&reply, id) || (probe && reply.get("error").is_some()) {
-                        return Ok(reply);
-                    }
+                    self.remaining = self.remaining.checked_sub(n).ok_or(LARGE)?;
+                    input.extend_from_slice(&chunk[..n]);
                 }
             }
         }
@@ -1697,6 +1713,30 @@ mod tests {
         assert_eq!(read["contents"][0]["text"], "resource body");
         assert!(read_resource(&client, &app, "", "").await.is_err());
         assert!(read_resource(&client, &app, "", "bad\nuri").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn discover_skips_tools_list_when_capability_is_absent() {
+        async fn handle(Json(body): Json<Value>) -> Json<Value> {
+            let method = body["method"].as_str().unwrap();
+            assert_ne!(method, "tools/list", "tools capability is absent");
+            let result = match method {
+                "server/discover" => json!({
+                    "supportedVersions": [MODERN],
+                    "capabilities": {"resources": {}}
+                }),
+                "resources/list" => json!({
+                    "resources": [{"uri": "file:///sample", "name": "Sample"}]
+                }),
+                _ => panic!("Unexpected method {method}"),
+            };
+            Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
+        }
+        let (client, app) = serve(Router::new().route("/mcp", post(handle))).await;
+        let found = discover(&client, &app, "").await.unwrap();
+        assert!(found["tools"].as_array().unwrap().is_empty());
+        assert_eq!(found["resources"][0]["uri"], "file:///sample");
+        assert!(found["prompts"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

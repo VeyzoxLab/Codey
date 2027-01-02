@@ -828,7 +828,7 @@ impl BrowserManager {
                     .and_then(|el| el["href"].as_str().map(str::to_owned))
             });
             if let Some(url) = href {
-                let allow_local = url.contains("127.0.0.1") || url.contains("localhost");
+                let allow_local = crate::web::is_local_url(&url);
                 return self
                     .open(client, db, home, thread_id, subagent_id, &url, allow_local)
                     .await;
@@ -1074,7 +1074,7 @@ impl BrowserManager {
                 }
             };
             if let Some((url, reason)) = prev {
-                let allow_local = url.contains("127.0.0.1") || url.contains("localhost");
+                let allow_local = crate::web::is_local_url(&url);
                 return self
                     .fetch_fallback(client, &url, allow_local, &reason, false)
                     .await;
@@ -1115,7 +1115,7 @@ impl BrowserManager {
                 .as_ref()
                 .map(|s| (s.url.clone(), s.cdp_error.clone()));
             if let Some((url, reason)) = cur {
-                let allow_local = url.contains("127.0.0.1") || url.contains("localhost");
+                let allow_local = crate::web::is_local_url(&url);
                 return self
                     .fetch_fallback(client, &url, allow_local, &reason, false)
                     .await;

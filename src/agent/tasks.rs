@@ -418,11 +418,19 @@ impl Session {
 }
 
 pub(super) fn is_todo_command(prompt: &str) -> bool {
-    prompt.starts_with("/todo ") || prompt == "/today"
+    prompt == "/todo" || prompt.starts_with("/todo ") || prompt == "/today"
 }
 
 pub(super) fn offline(ctx: &Session, prompt: &str) -> Res<()> {
     let vi = field(&ctx.config, "uiLanguage") == "vi";
+    if prompt.trim() == "/todo" {
+        return Err(if vi {
+            "Nhập tên việc sau /todo, ví dụ: /todo Đọc tài liệu."
+        } else {
+            "Add a task title after /todo, e.g. /todo Read docs tomorrow."
+        }
+        .into());
+    }
     let today = chrono::Local::now().date_naive();
     let lower = prompt.to_lowercase();
     let reply = if let Some(prefix) = [

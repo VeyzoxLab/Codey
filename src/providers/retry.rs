@@ -51,6 +51,16 @@ impl Resume {
     }
 }
 
+fn merge_resumed(reply: &mut Reply, resume: &mut Resume) {
+    resume.pending.clear();
+    reply.text = resume.text.clone();
+    reply.message["content"] = json!(reply.text);
+    if let Some(object) = reply.message.as_object_mut() {
+        object.remove("_responses");
+        object.remove("_gemini");
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn complete_with_retry(
     client: &Client,
@@ -87,14 +97,7 @@ pub async fn complete_with_retry(
         match result {
             Ok(mut reply) => {
                 if history.len() > original {
-                    // Preserve adapter-specific signed replay fields on the final reply.
-                    let pending = std::mem::take(&mut resume.pending);
-                    if !pending.is_empty() {
-                        emit(&pending);
-                        resume.text.push_str(&pending);
-                    }
-                    reply.text = resume.text;
-                    reply.message["content"] = json!(reply.text);
+                    merge_resumed(&mut reply, &mut resume);
                     history.truncate(original);
                 }
                 return Ok(reply);
@@ -170,5 +173,35 @@ mod tests {
         r.delta("chào bạn", &mut emit);
         assert_eq!(visible, "Xin chào bạn");
         assert_eq!(visible, r.text);
+    }
+
+    #[test]
+    fn resumed_success_keeps_prefix_without_duplicating_pending() {
+        let mut r = Resume::default();
+        let mut visible = String::new();
+        let mut emit = |s: &str| visible.push_str(s);
+        r.delta("Xin chào", &mut emit);
+        r.prefix = r.text.len();
+        r.delta("Xin", &mut emit);
+        assert_eq!(visible, "Xin chào");
+        assert_eq!(r.pending, "Xin");
+        let mut reply = Reply {
+            text: "Xin".into(),
+            thinking: String::new(),
+            calls: Vec::new(),
+            message: json!({
+                "role": "assistant",
+                "content": "Xin",
+                "_gemini": [{"text": "Xin"}]
+            }),
+            usage: Default::default(),
+            truncated: false,
+        };
+        merge_resumed(&mut reply, &mut r);
+        assert_eq!(reply.text, "Xin chào");
+        assert_eq!(reply.message["content"], "Xin chào");
+        assert!(reply.message.get("_gemini").is_none());
+        assert_eq!(visible, "Xin chào");
+        assert!(r.pending.is_empty());
     }
 }

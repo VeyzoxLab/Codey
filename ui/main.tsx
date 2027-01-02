@@ -38,6 +38,7 @@ import {
   localDay,
   newTask,
   message,
+  isLocalCommand,
   replace,
   rpc,
   dirName,
@@ -92,7 +93,7 @@ function Sidebar({ current, collapse }: { current: string; collapse: () => void 
   const tags = Array.from(new Set(data.tasks.map((t) => t.tag).filter(Boolean))).sort((a, b) =>
     a.localeCompare(b, uiLocale()),
   )
-  const open = data.tasks.filter((t) => !t.done).length
+  const open = data.tasks.filter((t) => !t.done && !t.archived).length
   return (
     <aside>
       <div className="brand-row">
@@ -237,10 +238,29 @@ function Sidebar({ current, collapse }: { current: string; collapse: () => void 
   )
 }
 function SearchDialog({ context = false }: { context?: boolean }) {
-  const { data, blood, nav, popup, compose, mode } = useApp()
+  const { data, blood, nav, popup, compose, mode, toast } = useApp()
   const [q, setQ] = useState('')
   const [idx, setIdx] = useState(0)
   const query = q.trim().toLocaleLowerCase()
+  const [hits, setHits] = useState<string[]>([])
+  useEffect(() => {
+    setHits([])
+    if (context || !query) return
+    let active = true
+    const timer = window.setTimeout(() => {
+      void rpc('thread_search', { query })
+        .then((ids) => {
+          if (active) setHits(ids)
+        })
+        .catch((e) => {
+          if (active) toast(message(e))
+        })
+    }, 180)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [query, context, toast])
   const match = (s: string) => s.toLocaleLowerCase().includes(query)
   const rankText = (text: string) => {
     if (!query) return 0
@@ -258,7 +278,11 @@ function SearchDialog({ context = false }: { context?: boolean }) {
   const threads = context
     ? []
     : data.threads
-        .filter((t) => match(t.title + ' ' + t.messages.map((m: Row) => m.content).join(' ')))
+        .filter(
+          (t) =>
+            match(t.title) ||
+            (t.unloaded ? hits.includes(t.id) : t.messages.some((m: Row) => match(m.content || ''))),
+        )
         .sort((a, b) => rankText(b.title) - rankText(a.title))
   const quickActions = context
     ? []
@@ -511,9 +535,12 @@ function Application({ initial }: { initial: Data }) {
   const cloud = data.cloud || null
   const unread = useRef(new Set<string>()).current
   const visible = useRef('')
+  const currentRef = useRef(current)
+  const navRef = useRef<(p: Page, id?: string, board?: string) => void>(() => {})
   const pageRef = useRef<Page>(page)
   const sectionRef = useRef(settingsSection)
   visible.current = page === 'chat' ? current : ''
+  currentRef.current = current
   pageRef.current = page
   sectionRef.current = settingsSection
   const toast = useCallback((s: string) => {
@@ -543,8 +570,8 @@ function Application({ initial }: { initial: Data }) {
           label,
           'codey-approval-' + ev.id,
           () => {
-            if (key === scriptJob) nav('tools')
-            else if (key) nav('chat', key)
+            if (key === scriptJob) navRef.current('tools')
+            else if (key) navRef.current('chat', key)
             setDeferred('')
           },
         )
@@ -653,7 +680,50 @@ function Application({ initial }: { initial: Data }) {
   const score = (t: Row) =>
     rank(t.priority, t.date ? (Date.parse(t.date) - day) / 86400000 : 366, Number(t.done))
   const ordered = [...scopedTasks].sort((a, b) => score(b) - score(a))
+  const navigation = useRef(0)
+  const [openingChat, setOpeningChat] = useState(false)
+  async function hydrate(item: Row) {
+    const loaded = await serialized('threads' + item.id, () => rpc('thread_get', { id: item.id }))
+    const d = latest.current
+    const index = d.threads.findIndex((t) => t.id === item.id)
+    if (index < 0) return
+    if (!d.threads[index].unloaded) return d.threads[index]
+    let repaired = false
+    const last = loaded.messages.at(-1) as EventData | undefined
+    if (last?.pending) {
+      last.pending = false
+      last.error = tr(
+        'Session was interrupted when the app closed. You can retry.',
+        'Phiên bị ngắt khi đóng ứng dụng. Bạn có thể thử lại.',
+      )
+      repaired = true
+    }
+    if (Array.isArray(last?.subagents)) {
+      for (const agent of last.subagents) {
+        if (agent.running) {
+          agent.running = false
+          agent.status = 'error'
+          repaired = true
+        }
+      }
+    }
+    const threads = d.threads.slice()
+    threads[index] = loaded
+    update({ ...d, threads })
+    if (repaired) void rpc('save', { kind: 'threads', item: loaded, scope }).catch(() => {})
+    return loaded
+  }
   function popup(type?: string, item?: Row, extra?: string) {
+    setOpeningChat(false)
+    const token = ++navigation.current
+    if (type === 'thread' && item?.unloaded) {
+      void hydrate(item)
+        .then((t) => {
+          if (t && token === navigation.current) setModal({ type, item: t, extra })
+        })
+        .catch((e) => toast(message(e)))
+      return
+    }
     setModal(type ? { type, item, extra } : undefined)
   }
   function update(next: Data) {
@@ -692,7 +762,7 @@ function Application({ initial }: { initial: Data }) {
     syncingRef.current = false
     setSyncing(false)
     setSyncError('')
-    const { cloud, tasks, settings } = await rpc('load')
+    const { cloud, tasks, settings } = await rpc('load', { summary: true })
     if (generation !== syncGeneration.current) return
     if (latest.current.cloud?.scope !== cloud?.scope) {
       setTag('')
@@ -764,6 +834,10 @@ function Application({ initial }: { initial: Data }) {
       item = { ...item, projectId: project.id }
     }
     return serialized(kind + item.id, async () => {
+      if (kind === 'threads' && item.unloaded) {
+        const full = await rpc('thread_get', { id: item.id })
+        item = { ...full, archived: item.archived, pinned: item.pinned }
+      }
       const saved = await rpc('save', { kind, item, scope })
       if ((kind !== 'tasks' && kind !== 'settings') || (latest.current.cloud?.scope || '') === scope)
         put(kind, saved)
@@ -849,6 +923,23 @@ function Application({ initial }: { initial: Data }) {
     }
   }
   function nav(p: Page, id = '', board = project?.id || '') {
+    const target = p === 'chat' && latest.current.threads.find((t) => t.id === id)
+    if (target && target.unloaded) {
+      const token = ++navigation.current
+      setOpeningChat(true)
+      setTab('')
+      void hydrate(target)
+        .then((t) => {
+          if (t && token === navigation.current) nav(p, id, board)
+        })
+        .catch((e) => {
+          if (token === navigation.current) toast(message(e))
+        })
+        .finally(() => {
+          if (token === navigation.current) setOpeningChat(false)
+        })
+      return
+    }
     setBoardProject(p === 'tasks' ? board : '')
     setDeferred('')
     setNotice('')
@@ -864,16 +955,19 @@ function Application({ initial }: { initial: Data }) {
       ? latest.current.projects.find((p) => p.id === next.projectId)?.root
       : next?.root
     setTab(
-      p === 'chat' && id && data.settings.autoPanel && nextRoot && innerWidth >= 1100 ? 'files' : '',
+      p === 'chat' && id && latest.current.settings.autoPanel && nextRoot && innerWidth >= 1100
+        ? 'files'
+        : '',
     )
     if (p === 'chat') {
-      if (current !== id) blankBrowser.current = uid()
+      if (currentRef.current !== id) blankBrowser.current = uid()
       if (!id) setBlankRoot('')
       setCurrent(id)
       unread.delete(id)
     }
     if (innerWidth <= 850) setSide(false)
   }
+  navRef.current = nav
   function focusInput() {
     setTimeout(() => {
       const el = document.querySelector<HTMLTextAreaElement>('#message')
@@ -1033,7 +1127,7 @@ function Application({ initial }: { initial: Data }) {
     ) {
       requestNotificationPermission()
     }
-    if (!account && input !== '/today' && !input.startsWith('/todo ')) {
+    if (!account && !isLocalCommand(input)) {
       popup('account')
       return
     }
@@ -1041,7 +1135,7 @@ function Application({ initial }: { initial: Data }) {
       ...envelope(input, files, mode, root, account, scope, routing),
       projectId: project?.id,
     }
-    if (files.length && (input === '/today' || input.startsWith('/todo '))) {
+    if (files.length && isLocalCommand(input)) {
       toast(
         tr(
           'Local commands do not accept attachments. Remove files first.',
@@ -1259,7 +1353,12 @@ function Application({ initial }: { initial: Data }) {
               </button>
             </div>
           )}
-          {View ? (
+          {openingChat ? (
+            <div className="center" role="status" data-testid="opening-chat">
+              <LoaderCircle className="spin" />
+              {tr('Opening chat…', 'Đang mở cuộc trò chuyện…')}
+            </div>
+          ) : View ? (
             <>
               <div className="scroll" key={page + tag + scope + boardProject}>
                 <View />
@@ -1355,21 +1454,11 @@ function Application({ initial }: { initial: Data }) {
   )
 }
 const root = createRoot(document.getElementById('root')!)
-rpc('load')
+rpc('load', { summary: true })
   .then((d: Data) => {
     d.projects ??= []
     d.projectTasks ??= []
     setUiLang(d.settings?.uiLanguage)
-    for (const thread of d.threads) {
-      const last = thread.messages.at(-1)
-      if (last?.pending) {
-        last.pending = false
-        last.error = tr(
-          'Session was interrupted when the app closed. You can retry.',
-          'Phiên bị ngắt khi đóng ứng dụng. Bạn có thể thử lại.',
-        )
-      }
-    }
     root.render(<Application initial={d} />)
   })
   .catch((e) => root.render(<div className="page">{message(e)}</div>))

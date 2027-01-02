@@ -97,12 +97,7 @@ export function requestNotificationPermission(explicit = false) {
   }
 }
 
-export function notifyDesktop(
-  title: string,
-  body: string,
-  tag: string,
-  onFocus?: () => void,
-) {
+export function notifyDesktop(title: string, body: string, tag: string, onFocus?: () => void) {
   try {
     if (typeof Notification === 'undefined') return
     if (Notification.permission !== 'granted') return

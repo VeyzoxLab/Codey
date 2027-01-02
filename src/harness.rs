@@ -251,6 +251,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     enum Token {
         Star,
         DoubleStar,
+        GlobStar,
         Any,
         Char(char),
     }
@@ -260,8 +261,13 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     while i < chars.len() {
         match chars[i] {
             '*' if chars.get(i + 1) == Some(&'*') => {
-                tokens.push(Token::DoubleStar);
-                i += 2;
+                if chars.get(i + 2) == Some(&'/') {
+                    tokens.push(Token::GlobStar);
+                    i += 3;
+                } else {
+                    tokens.push(Token::DoubleStar);
+                    i += 2;
+                }
             }
             '*' => {
                 tokens.push(Token::Star);
@@ -288,6 +294,14 @@ fn glob_match(pattern: &str, text: &str) -> bool {
                 for j in 0..=text.len() {
                     seen |= dp[j];
                     next[j] = seen;
+                }
+            }
+            Token::GlobStar => {
+                let mut seen = dp[0];
+                next[0] = dp[0];
+                for j in 1..=text.len() {
+                    seen |= dp[j - 1];
+                    next[j] = dp[j] || (text[j - 1] == '/' && seen);
                 }
             }
             Token::Star => {
@@ -409,8 +423,16 @@ pub fn external_write_tool(tool: &str) -> bool {
 /// The caller's mode limits available tools. Auto review uses the same
 /// action and arguments for the main agent, executor and delegated work.
 pub fn sensitive_reason(tool: &str, args: &Value) -> Option<&'static str> {
-    if tool.starts_with("m_") {
+    if tool.starts_with("m_") || tool.starts_with("mcp_call_") {
         return Some("External MCP tool calls require approval.");
+    }
+    if tool == "vault_inject"
+        || args
+            .get("vault")
+            .and_then(Value::as_array)
+            .is_some_and(|names| !names.is_empty())
+    {
+        return Some("Vault secret injection requires approval.");
     }
     if external_write_tool(tool) {
         return Some("External app write actions require approval.");
@@ -621,6 +643,8 @@ pub fn is_read_only_tool(name: &str) -> bool {
             | "search_files"
             | "git_status"
             | "git_diff"
+            | "git_log"
+            | "vault_list"
             | "read_image"
             | "list_tasks"
             | "read_skill"
@@ -670,6 +694,7 @@ pub fn is_state_mutating_tool(name: &str) -> bool {
             | "browser_click"
             | "browser_type"
             | "verify_changes"
+            | "vault_inject"
             | "start_background_job"
             | "stop_background_job"
             | "schedule_create"
@@ -969,6 +994,19 @@ mod tests {
         assert!(sensitive_reason("update_task", &json!({"id": "1"})).is_none());
         assert!(sensitive_reason("delete_task", &json!({"id": "1"})).is_some());
         assert!(sensitive_reason("m_abc12345_0_tool", &json!({})).is_some());
+        assert!(sensitive_reason("mcp_call_abc12345", &json!({})).is_some());
+        assert!(sensitive_reason("mcp_search_abc12345", &json!({})).is_none());
+        assert!(sensitive_reason("vault_inject", &json!({"command":"x"})).is_some());
+        assert!(
+            sensitive_reason(
+                "run_command",
+                &json!({"command":"echo hi","vault":["API_KEY"]})
+            )
+            .is_some()
+        );
+        assert!(sensitive_reason("run_command", &json!({"command":"echo hi"})).is_none());
+        assert!(is_read_only_tool("vault_list"));
+        assert!(is_state_mutating_tool("vault_inject"));
         assert!(sensitive_reason("browser_eval", &json!({"script": "1+1"})).is_some());
         assert!(sensitive_reason("browser_type", &json!({"target": "e1", "text": "hi"})).is_some());
         assert!(sensitive_reason("browser_click", &json!({"target": "e1"})).is_none());
@@ -1049,6 +1087,9 @@ mod tests {
         assert!(!valid_rule("read_file", "src/**"));
         assert!(!valid_rule("run_command", ""));
         assert!(glob_match("src/**/*.ts", "src/a/b/c.ts"));
+        assert!(glob_match("src/**/*.ts", "src/app.ts"));
+        assert!(glob_match("**/*.ts", "app.ts"));
+        assert!(glob_match("**/*.ts", "a/b/app.ts"));
         assert!(!glob_match("src/*.ts", "src/a/c.ts"));
     }
 

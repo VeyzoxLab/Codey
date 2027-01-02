@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_TAIL_BYTES: usize = 24 * 1024;
 const MAX_JOBS_KEPT: usize = 40;
+const MAX_LOG_BYTES: usize = 4 * 1024 * 1024;
 
 pub fn tools() -> Vec<Value> {
     let tool = |name: &str, desc: &str, props: Value, required: &[&str]| {
@@ -151,12 +152,64 @@ fn append_tail(buf: &mut String, chunk: &str) {
     }
 }
 
+fn decode_stream(pending: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(pending) {
+            Ok(text) => {
+                out.push_str(text);
+                pending.clear();
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                let bad = error.error_len();
+                if valid > 0 {
+                    out.push_str(&String::from_utf8_lossy(&pending[..valid]));
+                    pending.drain(..valid);
+                }
+                match bad {
+                    Some(len) => {
+                        let len = len.clamp(1, pending.len());
+                        out.push('\u{fffd}');
+                        pending.drain(..len);
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+
+fn write_job_text(
+    file: &mut Option<std::fs::File>,
+    written: &mut usize,
+    manager: &Arc<Mutex<HashMap<String, JobEntry>>>,
+    job_id: &str,
+    prefix: &'static str,
+    text: &str,
+) {
+    if let Some(f) = file.as_mut()
+        && *written < MAX_LOG_BYTES
+    {
+        let _ = f.write_all(prefix.as_bytes());
+        let _ = f.write_all(text.as_bytes());
+        *written += prefix.len() + text.len();
+    }
+    let mut map = manager.lock().unwrap();
+    if let Some(job) = map.get_mut(job_id) {
+        append_tail(&mut job.tail, text);
+    }
+}
+
 async fn pump<R: AsyncRead + Unpin + Send + 'static>(
     mut reader: R,
     manager: Arc<Mutex<HashMap<String, JobEntry>>>,
     job_id: String,
     log_path: PathBuf,
     prefix: &'static str,
+    redact: Vec<(String, String)>,
 ) {
     let mut tmp = [0u8; 4096];
     let mut file = OpenOptions::new()
@@ -164,19 +217,36 @@ async fn pump<R: AsyncRead + Unpin + Send + 'static>(
         .append(true)
         .open(&log_path)
         .ok();
+    let mut written = file
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
+    let mut pending = Vec::new();
+    let mut redactor = crate::vault::StreamRedactor::new(&redact);
     while let Ok(n) = reader.read(&mut tmp).await {
         if n == 0 {
             break;
         }
-        let text = String::from_utf8_lossy(&tmp[..n]).into_owned();
-        if let Some(f) = file.as_mut() {
-            let _ = f.write_all(prefix.as_bytes());
-            let _ = f.write_all(text.as_bytes());
+        pending.extend_from_slice(&tmp[..n]);
+        let text = decode_stream(&mut pending);
+        if !text.is_empty() {
+            let safe = redactor.push(&text);
+            if !safe.is_empty() {
+                write_job_text(&mut file, &mut written, &manager, &job_id, prefix, &safe);
+            }
         }
-        let mut map = manager.lock().unwrap();
-        if let Some(job) = map.get_mut(&job_id) {
-            append_tail(&mut job.tail, &text);
+    }
+    if !pending.is_empty() {
+        let text = String::from_utf8_lossy(&pending).into_owned();
+        let safe = redactor.push(&text);
+        if !safe.is_empty() {
+            write_job_text(&mut file, &mut written, &manager, &job_id, prefix, &safe);
         }
+    }
+    let tail = redactor.finish();
+    if !tail.is_empty() {
+        write_job_text(&mut file, &mut written, &manager, &job_id, prefix, &tail);
     }
 }
 
@@ -191,6 +261,8 @@ impl JobManager {
         label: &str,
         timeout_secs: u64,
         access: crate::sandbox::Access,
+        env: Vec<(String, String)>,
+        redact: Vec<(String, String)>,
     ) -> Res<Value> {
         if command.trim().is_empty() || command.len() > 16 * 1024 {
             return Err("Background command must be between 1–16384 characters.".into());
@@ -208,11 +280,13 @@ impl JobManager {
         } else {
             label.trim().to_owned()
         };
+        let clean_label = crate::vault::redact_text(&clean_label, &redact);
+        let displayed_command = crate::vault::redact_text(command, &redact);
 
         let entry = JobEntry {
             id: job_id.clone(),
             label: clean_label.clone(),
-            command: command.to_owned(),
+            command: displayed_command,
             project: project.to_owned(),
             root: work_dir.to_string_lossy().into_owned(),
             status: "running".into(),
@@ -237,7 +311,9 @@ impl JobManager {
                 done.sort_by_key(|(_, ts)| *ts);
                 let excess = map.len().saturating_sub(MAX_JOBS_KEPT);
                 for (k, _) in done.into_iter().take(excess) {
-                    map.remove(&k);
+                    if let Some(old) = map.remove(&k) {
+                        let _ = fs::remove_file(&old.log_path);
+                    }
                 }
             }
         }
@@ -246,14 +322,18 @@ impl JobManager {
         let cmd_str = command.to_owned();
         let limit = Duration::from_secs(timeout_secs.clamp(10, 3600));
         tokio::spawn(async move {
-            let mut child = match crate::sandbox::shell(&work_dir, &cmd_str, access).await {
+            let mut child = match crate::sandbox::shell_with_env(&work_dir, &cmd_str, access, env)
+                .await
+            {
                 Ok(c) => c,
                 Err(e) => {
                     let mut map = manager.lock().unwrap();
                     if let Some(j) = map.get_mut(&job_id) {
                         j.status = "failed".into();
                         j.finished_at = Some(chrono::Utc::now().timestamp_millis());
-                        append_tail(&mut j.tail, &format!("Failed to start: {e}\n"));
+                        let message =
+                            crate::vault::redact_text(&format!("Failed to start: {e}\n"), &redact);
+                        append_tail(&mut j.tail, &message);
                     }
                     return;
                 }
@@ -265,6 +345,7 @@ impl JobManager {
                     job_id.clone(),
                     log_path.clone(),
                     "",
+                    redact.clone(),
                 ));
             }
             if let Some(err) = child.stderr.take() {
@@ -274,6 +355,7 @@ impl JobManager {
                     job_id.clone(),
                     log_path.clone(),
                     "",
+                    redact.clone(),
                 ));
             }
             let outcome = tokio::select! {
@@ -345,6 +427,9 @@ pub fn create_schedule(app: &App, root: &Path, project: &str, args: &Value) -> R
     if name.is_empty() || target.is_empty() {
         return Err("Schedule name and payload are required.".into());
     }
+    if name.chars().count() > 200 || target.len() > 16 * 1024 {
+        return Err("Schedule name is limited to 200 characters and the payload to 16 KiB.".into());
+    }
     let now = chrono::Utc::now().timestamp_millis();
     let interval_min = args["interval_minutes"]
         .as_u64()
@@ -408,6 +493,8 @@ pub fn run_schedule_now(app: &App, sched_id: &str) -> Res<Value> {
                 &format!("Schedule: {}", field(&item, "name")),
                 300,
                 Default::default(),
+                Vec::new(),
+                Vec::new(),
             ) {
                 Ok(job) => ("started", format!("Job {}", field(&job, "id"))),
                 Err(e) => ("error", e),
@@ -464,10 +551,47 @@ pub fn spawn_scheduler(app: Arc<App>) {
                     continue;
                 }
                 let next_run = sched["nextRun"].as_i64().unwrap_or(0);
-                if next_run > 0 && next_run <= now {
-                    let _ = run_schedule_now(&app, field(&sched, "id"));
+                if next_run > 0
+                    && next_run <= now
+                    && let Err(error) = run_schedule_now(&app, field(&sched, "id"))
+                {
+                    let id = field(&sched, "id");
+                    let mut item = app.db.get("schedules", id).unwrap_or(sched);
+                    item["lastRun"] = json!(now);
+                    item["lastStatus"] = json!("error");
+                    item["lastOutput"] = json!(error);
+                    let interval = item["intervalMinutes"].as_u64().unwrap_or(0);
+                    if interval > 0 {
+                        item["nextRun"] = json!(now + (interval as i64) * 60_000);
+                    } else {
+                        item["enabled"] = json!(false);
+                    }
+                    let _ = app.db.save("schedules", item);
                 }
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_decode_preserves_split_utf8() {
+        let mut pending = Vec::new();
+        let bytes = "Xin chào ☕".as_bytes();
+        let (a, b) = bytes.split_at(7);
+        pending.extend_from_slice(a);
+        let first = decode_stream(&mut pending);
+        assert_eq!(first, "Xin ch");
+        assert!(!pending.is_empty());
+        pending.extend_from_slice(b);
+        let second = decode_stream(&mut pending);
+        assert_eq!(format!("{first}{second}"), "Xin chào ☕");
+        assert!(pending.is_empty());
+        pending.extend_from_slice(b"ok\xffdone");
+        assert_eq!(decode_stream(&mut pending), "ok\u{fffd}done");
+        assert!(pending.is_empty());
+    }
 }
